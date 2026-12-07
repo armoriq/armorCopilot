@@ -5,12 +5,8 @@ import {
   checkToolAgainstPlan,
   extractAllowedActions,
   findPlanStepIndices,
-  getSessionTokenUsedStepIndices,
   parseCsrgProofHeaders,
-  recordSessionTokenUsedStepIndices,
-  requestIntent,
-  resolveCsrgProofsFromToken,
-  validateCsrgProofHeaders
+  requestIntent
 } from "./intent.mjs";
 import { createIapService } from "./iap-service.mjs";
 import {
@@ -350,10 +346,6 @@ export async function handlePreToolUse(input, config) {
   let localExpiresAt = session.expiresAt;
   let remoteAllowed = false;
   let tokenCheckMatched = false;
-  let usedStepIndices =
-    intentTokenRaw && localPlan
-      ? getSessionTokenUsedStepIndices(session, intentTokenRaw)
-      : undefined;
 
   // Proactive refresh: if the token is about to expire and we still have the
   // plan, re-issue silently so the user never sees a "token expired" deny in
@@ -422,10 +414,6 @@ export async function handlePreToolUse(input, config) {
         typeof merged.intentTokenRaw === "string" ? merged.intentTokenRaw : "";
       localPlan = merged.plan || localPlan;
       localExpiresAt = merged.expiresAt || localExpiresAt;
-      usedStepIndices =
-        intentTokenRaw && localPlan
-          ? getSessionTokenUsedStepIndices(merged, intentTokenRaw)
-          : undefined;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (config.intentRequired && shouldDeny(config)) {
@@ -455,63 +443,6 @@ export async function handlePreToolUse(input, config) {
   const parsedProofs = parseCsrgProofHeaders(input);
   if (parsedProofs.error) {
     return denyOrAllow(config, parsedProofs.error);
-  }
-  let csrgProofs = parsedProofs.proofs;
-  if (!csrgProofs && intentTokenRaw && localPlan && typeof localPlan === "object") {
-    const resolved = resolveCsrgProofsFromToken({
-      intentTokenRaw,
-      plan: localPlan,
-      toolName,
-      toolParams: toolInput,
-      usedStepIndices
-    });
-    if (resolved) {
-      csrgProofs = resolved;
-    }
-  }
-  const proofError = validateCsrgProofHeaders(
-    csrgProofs,
-    config.requireCsrgProofs &&
-      config.csrgVerifyEnabled &&
-      Boolean(config.verifyStepEndpoint) &&
-      Boolean(intentTokenRaw)
-  );
-  if (proofError) {
-    return denyOrAllow(config, proofError);
-  }
-
-  // --- Remote step verification ---
-  if (intentTokenRaw && config.verifyStepEndpoint && config.csrgVerifyEnabled) {
-    try {
-      const iapService = createIapService(config);
-      const verifyResult = await iapService.verifyStep(intentTokenRaw, csrgProofs, toolName);
-      if (!verifyResult.skipped) {
-        remoteAllowed = verifyResult.allowed === true;
-      }
-      if (verifyResult.allowed === false) {
-        return denyOrAllow(
-          config,
-          verifyResult.reason || `ArmorCopilot intent verification denied for ${toolName}`
-        );
-      }
-      const merged = mergeIntentIntoSession(session, verifyResult);
-      upsertSession(runtimeState, sessionId, merged);
-      localPlan = merged.plan || localPlan;
-      localExpiresAt = merged.expiresAt || localExpiresAt;
-      if (typeof verifyResult.stepIndex === "number") {
-        const indices = usedStepIndices || new Set();
-        indices.add(verifyResult.stepIndex);
-        recordSessionTokenUsedStepIndices(merged, intentTokenRaw, indices);
-      } else if (usedStepIndices && intentTokenRaw) {
-        recordSessionTokenUsedStepIndices(merged, intentTokenRaw, usedStepIndices);
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const deny = denyOrAllow(config, `ArmorCopilot verify-step failed: ${message}`);
-      if (deny) {
-        return deny;
-      }
-    }
   }
 
   // --- Expiry check ---

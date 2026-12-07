@@ -101,9 +101,6 @@ export function loadConfig(env = process.env) {
     apiKey,
     useSdkIntent: parseBoolean(env.ARMORCOPILOT_USE_SDK_INTENT, true),
     intentEndpoint: env.ARMORCOPILOT_INTENT_URL?.trim() || "",
-    verifyStepEndpoint:
-      env.ARMORCOPILOT_VERIFY_STEP_URL?.trim() ||
-      `${backendEndpoint}/iap/verify-step`,
     // 10 minutes is long enough for multi-step agentic work without forcing
     // a replan mid-turn. Set ARMORCOPILOT_VALIDITY_SECONDS to tighten.
     validitySeconds: parseInteger(env.ARMORCOPILOT_VALIDITY_SECONDS, 600),
@@ -131,8 +128,6 @@ export function loadConfig(env = process.env) {
     // configured to allow Copilot tools. The OPA default-deny behavior
     // blocks all tools when no matching policy exists. Enable once your
     // tenant has allow-rules for the tools Copilot uses.
-    requireCsrgProofs: parseBoolean(env.REQUIRE_CSRG_PROOFS, false),
-    csrgVerifyEnabled: parseBoolean(env.CSRG_VERIFY_ENABLED, false),
 
     // Policy management
     policyUpdateEnabled: parseBoolean(env.ARMORCOPILOT_POLICY_UPDATE_ENABLED, true),
