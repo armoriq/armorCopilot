@@ -4,7 +4,7 @@
 
 # armorCopilot
 
-ArmorIQ intent-based security enforcement for **GitHub Copilot CLI**. Pre-tool guardrails, intent verification, optional cryptographic proofs, audit logging.
+ArmorIQ intent-based security enforcement for **GitHub Copilot CLI**. Pre-tool guardrails, intent verification, audit logging.
 
 ## Install
 

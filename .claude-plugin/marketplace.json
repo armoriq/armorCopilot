@@ -16,7 +16,7 @@
     {
       "name": "armorcopilot",
       "source": "./plugins/armorcopilot",
-      "description": "Intent-based security enforcement for GitHub Copilot CLI: declared plans, policy rules, intent-drift blocking, optional CSRG cryptographic proofs, and audit logging.",
+      "description": "Intent-based security enforcement for GitHub Copilot CLI: declared plans, policy rules, intent-drift blocking and audit logging.",
       "version": "0.1.0",
       "category": "Security",
       "tags": ["security", "policy", "audit", "intent", "armoriq", "mcp", "hooks", "github-copilot"],
