@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ArmorIQ intent-based security enforcement for GitHub Copilot CLI: Bash command guardrails with intent verification, optional CSRG cryptographic proofs, and audit logging.",
+  "description": "ArmorIQ intent-based security enforcement for GitHub Copilot CLI: Bash command guardrails with intent verification and audit logging.",
   "scripts": {
     "test": "node --test",
     "check": "node --test"
