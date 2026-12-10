@@ -107,7 +107,7 @@ ${C}${B}  ██║  ██║██║  ██║██║ ╚═╝ ██║�
 ${C}${B}  ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚═╝     ╚═╝╚══════╝ ╚═════╝    ╚═╝   ${N}
 
       ${D}Intent-based security enforcement for GitHub Copilot CLI${N}
-      ${D}Policy rules · Intent verification · CSRG proofs · Audit logging${N}
+      ${D}Policy rules · Intent verification · Audit logging${N}
 
 EOF
 }
@@ -281,7 +281,7 @@ connect_to_armoriq() {
   cat <<EOF
 
   ArmorCopilot requires an ArmorIQ account. Connecting unlocks signed JWT
-  intent tokens, audit logs, CSRG proofs, and dashboard visibility for all
+  intent tokens, audit logs and dashboard visibility for all
   intent plans at ${C}${DASHBOARD_URL}${N}.
 
 EOF

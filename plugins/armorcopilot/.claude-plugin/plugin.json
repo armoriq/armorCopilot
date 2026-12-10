@@ -1,7 +1,7 @@
 {
   "name": "armorcopilot",
   "version": "0.1.0",
-  "description": "ArmorIQ intent-based security enforcement for GitHub Copilot CLI: pre-tool guardrails with intent verification, optional CSRG cryptographic proofs, and audit logging. Treat as a strong shell guardrail and audit layer — hooks fire on preToolUse / postToolUse / sessionStart / userPromptSubmitted via the official Copilot CLI plugin runtime.",
+  "description": "ArmorIQ intent-based security enforcement for GitHub Copilot CLI: pre-tool guardrails with intent verification and audit logging. Treat as a strong shell guardrail and audit layer — hooks fire on preToolUse / postToolUse / sessionStart / userPromptSubmitted via the official Copilot CLI plugin runtime.",
   "author": {
     "name": "ArmorIQ",
     "email": "license@armoriq.io",
@@ -58,12 +58,6 @@
       "type": "boolean",
       "title": "Require Intent Plan",
       "description": "When true, every tool invocation must be backed by a registered intent plan. Disable for advisory-only use.",
-      "sensitive": false
-    },
-    "crypto_policy_enabled": {
-      "type": "boolean",
-      "title": "Enable Crypto Policy Binding",
-      "description": "Bind policy rules to a Merkle tree so post-issuance tampering is detected.",
       "sensitive": false
     },
     "use_production": {
