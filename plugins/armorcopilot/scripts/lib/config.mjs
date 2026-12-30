@@ -17,7 +17,7 @@ function pluginOpt(env, pluginKey, legacyKey) {
 }
 
 export function loadConfig(env = process.env) {
-  const mode = (pluginOpt(env, "MODE", "ARMORCOPILOT_MODE") || "enforce").toLowerCase();
+  const mode = (pluginOpt(env, "MODE", "ARMORCOPILOT_MODE") || "monitor").toLowerCase();
   const envMode = (env.ARMORIQ_ENV || "production").trim().toLowerCase();
   const useProduction = parseBoolean(
     pluginOpt(env, "USE_PRODUCTION", "ARMORCOPILOT_USE_PRODUCTION") || undefined,

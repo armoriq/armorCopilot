@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import {
+  hasUsableMatchers,
   isMatcherSpec,
+  isValidRegex,
   isPlainObject,
   isSubsetValue,
   matchParams,
@@ -8,7 +10,8 @@ import {
   matchesScalar,
   normalizeToolName
 } from "./common.mjs";
-import { readJson, writeJson } from "./fs-store.mjs";
+import { readFile } from "node:fs/promises";
+import { writeJson } from "./fs-store.mjs";
 
 const POLICY_ACTIONS = new Set(["allow", "deny", "require_approval"]);
 const POLICY_DATA_CLASSES = new Set(["PCI", "PAYMENT", "PHI", "PII"]);
@@ -20,7 +23,7 @@ function normalizeRule(rule) {
   const id = typeof rule.id === "string" ? rule.id.trim() : "";
   const action = typeof rule.action === "string" ? rule.action.trim() : "";
   const tool = typeof rule.tool === "string" ? rule.tool.trim() : "";
-  if (!id || !tool || !POLICY_ACTIONS.has(action)) {
+  if (!id || !tool || !POLICY_ACTIONS.has(action) || !hasUsableConstraints(rule)) {
     return null;
   }
   const normalized = {
@@ -46,11 +49,34 @@ function normalizeRule(rule) {
   return normalized;
 }
 
+/** A constraint that would be dropped makes an allow rule wider than its author wrote it. */
+function hasUsableConstraints({ dataClass, params, anyParam }) {
+  return (
+    (dataClass == null || (typeof dataClass === "string" && POLICY_DATA_CLASSES.has(dataClass.trim()))) &&
+    (params == null || (isPlainObject(params) && !isMatcherSpec(params) && hasUsableMatchers(params))) &&
+    (anyParam == null || typeof anyParam === "string" || (isMatcherSpec(anyParam) && hasUsableMatchers(anyParam)))
+  );
+}
+
 function normalizePolicy(policyLike) {
   const input = isPlainObject(policyLike) ? policyLike : {};
   const rulesInput = Array.isArray(input.rules) ? input.rules : [];
   const rules = rulesInput.map((rule) => normalizeRule(rule)).filter(Boolean);
   return { rules };
+}
+
+export const POLICY_UNREADABLE_NOTICE =
+  "ArmorCopilot cannot read your local policy file, so every tool call is blocked. Fix or delete policy.json in the ArmorCopilot data directory";
+
+/** The stored policy object, the fallback when there is no file, or null when it cannot be read. */
+async function readStoredPolicy(policyFilePath, fallback) {
+  try {
+    const raw = JSON.parse(await readFile(policyFilePath, "utf8"));
+    const policy = isPlainObject(raw) ? raw.policy ?? raw : null;
+    return isPlainObject(policy) && (policy.rules === undefined || Array.isArray(policy.rules)) ? raw : null;
+  } catch (error) {
+    return error?.code === "ENOENT" ? fallback : null;
+  }
 }
 
 export async function loadPolicyState(policyFilePath) {
@@ -60,13 +86,17 @@ export async function loadPolicyState(policyFilePath) {
     policy: { rules: [] },
     history: []
   };
-  const raw = await readJson(policyFilePath, initial);
-  const state = isPlainObject(raw) ? raw : initial;
+  const raw = await readStoredPolicy(policyFilePath, initial);
+  const state = raw ?? initial;
+  const policy = normalizePolicy(state.policy || state);
+  // A rule that is dropped here would be a rule that silently stops blocking.
+  const dropped = policy.rules.length !== ((state.policy || state).rules ?? []).length;
   return {
+    unreadable: raw === null || dropped,
     version: Number.isFinite(state.version) ? state.version : 0,
     updatedAt: typeof state.updatedAt === "string" ? state.updatedAt : new Date().toISOString(),
     updatedBy: typeof state.updatedBy === "string" ? state.updatedBy : undefined,
-    policy: normalizePolicy(state.policy || state),
+    policy,
     history: Array.isArray(state.history) ? state.history : []
   };
 }
@@ -86,22 +116,19 @@ function toolMatches(ruleTool, toolName) {
   return normalizeToolName(ruleTool) === normalizeToolName(toolName);
 }
 
-function extractStrings(value, depth, texts, keys) {
-  if (depth > 4) {
-    return;
-  }
+function extractStrings(value, texts, keys) {
   if (typeof value === "string") {
     texts.push(value);
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((entry) => extractStrings(entry, depth + 1, texts, keys));
+    value.forEach((entry) => extractStrings(entry, texts, keys));
     return;
   }
   if (isPlainObject(value)) {
     for (const [key, entry] of Object.entries(value)) {
       keys.push(key);
-      extractStrings(entry, depth + 1, texts, keys);
+      extractStrings(entry, texts, keys);
     }
   }
 }
@@ -156,7 +183,7 @@ function isPaymentTool(toolName) {
 export function detectDataClasses(toolName, toolParams) {
   const texts = [];
   const keys = [];
-  extractStrings(toolParams || {}, 0, texts, keys);
+  extractStrings(toolParams || {}, texts, keys);
   const classes = new Set();
   if (hasCardNumber(texts) || hasPaymentKeywords(texts, keys)) {
     classes.add("PCI");
@@ -338,8 +365,10 @@ function inferMatcherForPhrase(phrase) {
     return { $pathContains: trimmed };
   }
   // Looks like a regex: leave operator-based match.
-  if (/[\\^$+?(){}[\]|]/.test(trimmed)) {
-    return { $matches: trimmed };
+  if (/[\\^$+?(){}[\]|]/.test(trimmed) && isValidRegex(trimmed)) {
+    // The user may have quoted plain text such as eval(x), so the text itself always matches too.
+    const literal = trimmed.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+    return { $matches: new RegExp(trimmed, "i").test(trimmed) ? trimmed : `(?:${trimmed})|${literal}` };
   }
   return { $contains: trimmed };
 }
@@ -526,6 +555,9 @@ export async function applyPolicyCommand({ policyFilePath, state, command, actor
   if (command.kind === "help") {
     return { state, message: formatPolicyHelp() };
   }
+  if (state.unreadable && command.kind !== "reset") {
+    return { state, message: `${POLICY_UNREADABLE_NOTICE}, or clear it with "Policy reset".` };
+  }
   if (command.kind === "list") {
     if (!state.policy.rules.length) {
       return { state, message: `Policy version ${state.version}. No explicit rules.` };
@@ -596,6 +628,9 @@ export async function applyPolicyCommand({ policyFilePath, state, command, actor
     // Allow empty rules in `replace` mode: this is how callers clear all
     // policy rules atomically. Reject only when merge-mode update has nothing
     // to add, since that would be a no-op.
+    if (updates.length !== (command.update.rules ?? []).length) {
+      return { state, message: "Policy update rejected: a rule has an unknown action, data class or matcher." };
+    }
     if (!updates.length && mode !== "replace") {
       return { state, message: "Policy update rejected: no valid rules." };
     }

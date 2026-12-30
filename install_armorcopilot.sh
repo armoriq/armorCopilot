@@ -349,7 +349,8 @@ finale() {
     ${G}${B}copilot${N}
 
   Try a prompt — ArmorCopilot will tell Copilot to register an intent plan
-  first. Tools not in the plan get blocked (intent drift):
+  first. By default only your policy blocks. With ARMORCOPILOT_MODE=enforce,
+  tools not in the plan get blocked too (intent drift):
 
     ${D}> read README.md${N}
     ${D}> add a line "this is working" to README.md${N}

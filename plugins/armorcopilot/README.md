@@ -10,7 +10,7 @@ Intent-based security policy and audit for the GitHub Copilot CLI plugin runtime
 
 - Hooks into `sessionStart`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `permissionRequest`
 - Registers Copilot's plan via MCP (`register_intent_plan`)
-- Verifies every tool call against the registered plan — out-of-plan tools are blocked even if policy would allow them
+- Verifies every tool call against the registered plan — with `ARMORCOPILOT_MODE=enforce`, out-of-plan tools are blocked even if policy would allow them. The default, `monitor`, blocks only what your policy denies
 - Lets you set policies in natural language ("Block any commands that fetch URLs") via the `policy_update` MCP tool
 - Async batched audit pipeline: each tool call is enqueued to a local write-ahead log (durable on disk), then shipped in batches to the ArmorIQ backend by a background flusher inside the MCP server. Durable enqueue, async ship.
 

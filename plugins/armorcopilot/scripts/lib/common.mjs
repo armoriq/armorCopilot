@@ -87,6 +87,26 @@ const OPERATOR_KEYS = new Set([
   "$pathContains"
 ]);
 
+export function isValidRegex(pattern) {
+  try {
+    new RegExp(pattern, "i");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** False when a condition holds an unknown operator or a broken pattern, which would never match. */
+export function hasUsableMatchers(value) {
+  if (Array.isArray(value)) return value.every(hasUsableMatchers);
+  if (!isPlainObject(value)) return true;
+  if (isMatcherSpec(value)) {
+    const plain = Object.values(value).every((operand) => typeof operand === "string" || typeof operand === "number");
+    return plain && (value.$matches === undefined || isValidRegex(value.$matches));
+  }
+  return Object.entries(value).every(([key, entry]) => !key.startsWith("$") && hasUsableMatchers(entry));
+}
+
 export function isMatcherSpec(value) {
   if (!isPlainObject(value)) return false;
   const keys = Object.keys(value);
@@ -234,18 +254,17 @@ export function matchParams(ruleParams, toolInput) {
  * Used for rules like "deny anything mentioning ~/.ssh" where the user
  * doesn't know which parameter key the tool uses.
  */
-export function matchesAnyStringField(spec, toolInput, depth = 0) {
-  if (depth > 4) return false;
+export function matchesAnyStringField(spec, toolInput) {
   if (toolInput === null || toolInput === undefined) return false;
   if (typeof toolInput === "string") {
     return matchesScalar(spec, toolInput);
   }
   if (Array.isArray(toolInput)) {
-    return toolInput.some((entry) => matchesAnyStringField(spec, entry, depth + 1));
+    return toolInput.some((entry) => matchesAnyStringField(spec, entry));
   }
   if (isPlainObject(toolInput)) {
     for (const value of Object.values(toolInput)) {
-      if (matchesAnyStringField(spec, value, depth + 1)) return true;
+      if (matchesAnyStringField(spec, value)) return true;
     }
   }
   return false;
