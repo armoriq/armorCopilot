@@ -23,7 +23,7 @@ After install, paste your ArmorIQ API key into the plugin's userConfig in Copilo
 | Surface | Plugin behavior |
 |---|---|
 | `sessionStart` / `userPromptSubmitted` | Injects directive telling Copilot to register its intent plan first |
-| `preToolUse` | Verifies the tool against the registered plan + policy. Blocks via `{"permissionDecision":"deny",...}` if out-of-plan or policy-denied |
+| `preToolUse` | Verifies the tool against the registered plan + policy. Blocks via `{"permissionDecision":"deny",...}` if policy-denied, or out-of-plan when `ARMORCOPILOT_MODE=enforce` (the default is `monitor`) |
 | `postToolUse` | Async audit row to ArmorIQ backend (fire-and-forget WAL) |
 | `permissionRequest` | Honors policy decisions before user is prompted |
 | MCP tools | `register_intent_plan`, `policy_update` (natural-language), `policy_read` |
