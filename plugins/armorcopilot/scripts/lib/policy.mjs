@@ -266,15 +266,14 @@ function truncateReason(text, max = 160) {
   return `${trimmed.slice(0, max)}...`;
 }
 
-function formatRule(rule) {
-  const parts = [`id=${rule.id}`, `action=${rule.action}`, `tool=${rule.tool}`];
+export function formatRule(rule) {
+  const plain = (text) => (/^[\w.:*-]+$/.test(text) ? text : JSON.stringify(text));
+  const parts = [`id=${plain(rule.id)}`, `action=${rule.action}`, `tool=${plain(rule.tool)}`];
   if (rule.dataClass) {
     parts.push(`dataClass=${rule.dataClass}`);
   }
   if (rule.anyParam) {
-    const op = Object.keys(rule.anyParam)[0];
-    const val = rule.anyParam[op];
-    parts.push(`match=${op}:${val}`);
+    parts.push(`match=${JSON.stringify(rule.anyParam)}`);
   }
   if (rule.params) {
     parts.push(`params=${JSON.stringify(rule.params)}`);
@@ -443,7 +442,6 @@ function buildPolicyUpdateFromText(text, state, forceNewId = false) {
 
 export function parsePolicyTextCommand(text, state) {
   const trimmed = text.trim();
-  const lower = trimmed.toLowerCase();
 
   if (!/^policy\b/i.test(trimmed)) {
     return { kind: "none" };
@@ -458,7 +456,7 @@ export function parsePolicyTextCommand(text, state) {
   if (/^\s*policy\s+(list|show|view)\s*$/i.test(trimmed)) {
     return { kind: "list" };
   }
-  if (/\breset|clear\s+all|wipe\b/i.test(lower)) {
+  if (/^policy\s+(?:reset|clear(?:\s+all)?|wipe)\s*$/i.test(trimmed)) {
     return { kind: "reset", reason: truncateReason(`Policy reset: ${trimmed}`) };
   }
   const reorderMatch = trimmed.match(
@@ -514,7 +512,8 @@ function mergeRules(existing, updates) {
   return [...newRules, ...Array.from(byId.values())];
 }
 
-async function persistNextState(policyFilePath, oldState, nextPolicy, actor, reason) {
+/** Without a file path this only works out the next state. */
+export async function persistNextState(policyFilePath, oldState, nextPolicy, actor, reason) {
   const version = oldState.version + 1;
   const updatedAt = new Date().toISOString();
   const entry = {
@@ -531,7 +530,7 @@ async function persistNextState(policyFilePath, oldState, nextPolicy, actor, rea
     policy: nextPolicy,
     history: [...oldState.history, entry]
   };
-  await savePolicyState(policyFilePath, nextState);
+  if (policyFilePath) await savePolicyState(policyFilePath, nextState);
   return nextState;
 }
 
@@ -544,7 +543,8 @@ function formatPolicyHelp() {
     "4. Policy reset",
     "5. Policy update policy1: block send_email for payment data",
     "6. Policy new: block web_fetch for PII",
-    "7. Policy prioritize policy2 1"
+    "7. Policy prioritize policy2 1",
+    "8. Policy confirm | Policy cancel (a change the agent asked for)"
   ].join("\n");
 }
 
