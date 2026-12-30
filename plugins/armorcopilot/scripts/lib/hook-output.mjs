@@ -1,5 +1,8 @@
+// Copilot CLI documents the fields at the top level. The nested copy is the Claude Code format.
 export function denyPreTool(reason) {
   return {
+    permissionDecision: "deny",
+    permissionDecisionReason: reason,
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
@@ -10,6 +13,8 @@ export function denyPreTool(reason) {
 
 export function denyPermissionRequest(reason) {
   return {
+    behavior: "deny",
+    message: reason,
     hookSpecificOutput: {
       hookEventName: "PermissionRequest",
       decision: {
@@ -29,6 +34,7 @@ export function blockPrompt(reason) {
 
 export function addPromptContext(context, hookEventName = "UserPromptSubmit") {
   return {
+    additionalContext: context,
     hookSpecificOutput: {
       hookEventName,
       additionalContext: context

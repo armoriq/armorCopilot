@@ -36,6 +36,21 @@ function emitJson(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
+const DECIDES = new Set(["PreToolUse", "PermissionRequest"]);
+const denyFor = (event, reason) => (event === "PermissionRequest" ? denyPermissionRequest(reason) : denyPreTool(reason));
+
+// A request still open would keep the process alive, and Copilot waits for it to exit.
+const exitAfterFlush = () => process.stdout.write("", () => process.exit(0));
+
+function decideByDeadline(config, event) {
+  return setTimeout(() => {
+    const reason = "ArmorCopilot: ArmorIQ did not answer in time. Retry the call.";
+    if (config.mode === "enforce") emitJson(denyFor(event, reason));
+    else process.stderr.write(`[armorcopilot] monitor mode: ${reason} allowing it\n`);
+    exitAfterFlush();
+  }, config.hookDeadlineMs);
+}
+
 function debugLog(config, message) {
   if (!config.debug) {
     return;
@@ -99,6 +114,8 @@ async function main() {
   currentEvent = event;
   debugLog(config, `hook=${event}`);
 
+  if (DECIDES.has(event)) decideByDeadline(config, event);
+
   let output;
 
   switch (event) {
@@ -134,6 +151,7 @@ async function main() {
   if (output) {
     emitJson(output);
   }
+  if (DECIDES.has(event)) exitAfterFlush();
 }
 
 main().catch((error) => {
@@ -147,10 +165,7 @@ main().catch((error) => {
   }
   process.stderr.write(`[armorcopilot] error=${message}${mode === "monitor" ? "; monitor mode lets the call run" : ""}\n`);
   if (mode === "enforce") {
-    if (currentEvent === "PermissionRequest") {
-      emitJson(denyPermissionRequest(`ArmorCopilot internal error: ${message}`));
-    } else {
-      emitJson(denyPreTool(`ArmorCopilot internal error: ${message}`));
-    }
+    emitJson(denyFor(currentEvent, `ArmorCopilot internal error: ${message}`));
   }
+  if (DECIDES.has(currentEvent)) exitAfterFlush();
 });
