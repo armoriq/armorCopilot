@@ -104,6 +104,8 @@ export function loadConfig(env = process.env) {
     // seconds of life left, so tool calls don't hit the expiry boundary.
     refreshThresholdSeconds: parseInteger(env.ARMORCOPILOT_REFRESH_THRESHOLD_SECONDS, 30),
     timeoutMs,
+    // Below Copilot's own limit for a hook (timeoutSec, 30 s).
+    hookDeadlineMs: Math.min(parseInteger(env.ARMORCOPILOT_HOOK_DEADLINE_MS, 20000), 25000),
     // One attempt per tool call is usually right — a hung backend shouldn't
     // stall Copilot for timeout * retries. Users who really want retries can
     // opt in via ARMORCOPILOT_MAX_RETRIES.

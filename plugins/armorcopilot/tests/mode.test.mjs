@@ -142,3 +142,62 @@ test("the local policy still blocks by default, on every event and when the sess
   assert.match(runHook(t, { COPILOT_HOOK_EVENT: "PermissionRequest" }, policy), /"behavior":"deny"/);
   assert.match(runHook(t, {}, policy, (home) => fs.mkdirSync(path.join(home, "runtime.json"))), /deny/);
 });
+
+test("a backend that never answers is decided before Copilot's own limit", async (t) => {
+  const server = http.createServer(() => {});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  assert.ok(loadConfig({}).hookDeadlineMs <= 25000 && loadConfig({ ARMORCOPILOT_HOOK_DEADLINE_MS: "90000" }).hookDeadlineMs <= 25000);
+  for (const mode of ["enforce", "monitor"]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcopilot-slow-"));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const started = Date.now();
+    const child = spawn(process.execPath, [ROUTER], {
+      env: {
+        PATH: process.env.PATH, HOME: home, ARMORCOPILOT_DATA_DIR: home, COPILOT_HOOK_EVENT: "PreToolUse",
+        ARMORCOPILOT_MODE: mode, ARMORCOPILOT_HOOK_DEADLINE_MS: "700", ARMORIQ_API_KEY: "ak_test_slow00000000000000000000",
+        BACKEND_ENDPOINT: origin, IAP_ENDPOINT: origin, PROXY_ENDPOINT: origin
+      }
+    });
+    let stdout = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stdin.end(JSON.stringify({ sessionId: "s1", cwd: home, toolName: "bash", toolArgs: '{"command":"ls"}' }));
+    const [code] = await once(child, "close");
+    assert.equal(code, 0, mode);
+    assert.ok(Date.now() - started < 5000, `${mode} took ${Date.now() - started} ms`);
+    if (mode === "monitor") assert.equal(stdout, "");
+    else {
+      const out = JSON.parse(stdout);
+      assert.equal(out.permissionDecision, "deny");
+      assert.match(out.permissionDecisionReason, /did not answer in time/);
+      assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
+    }
+  }
+});
+
+test("policy_update and policy_read leave an unreadable policy file alone", async (t) => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcopilot-mcp-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "policy.json");
+  fs.writeFileSync(file, "{ not json");
+  const client = new Client({ name: "test", version: "1" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL("../scripts/policy-mcp.mjs", import.meta.url))],
+    env: { PATH: process.env.PATH, HOME: home, ARMORCOPILOT_DATA_DIR: home },
+    stderr: "ignore"
+  }));
+  const text = async (name, args) => (await client.callTool({ name, arguments: args })).content[0].text;
+  assert.match(await text("policy_update", { update: { reason: "test", mode: "replace", rules: [] } }), /cannot read your local policy/);
+  assert.match(await text("policy_update", { text: "Policy reset" }), /cannot read your local policy/);
+  assert.match(await text("policy_read", {}), /cannot read your local policy/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{ not json");
+});
