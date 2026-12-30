@@ -13,6 +13,7 @@ import {
   computePolicyHash,
   evaluatePolicy,
   loadPolicyState,
+  POLICY_UNREADABLE_NOTICE,
   parsePolicyTextCommand
 } from "./policy.mjs";
 import { readJson } from "./fs-store.mjs";
@@ -110,7 +111,27 @@ function denyOrAllow(config, reason) {
   if (shouldDeny(config)) {
     return denyPreTool(reason);
   }
+  process.stderr.write(`[armorcopilot] monitor mode: ${reason}; allowing it\n`);
   return null;
+}
+
+// Blocks in both modes: the user believes ArmorIQ is watching, and it is not.
+const KEY_REJECTED_REASON =
+  "ArmorCopilot: ArmorIQ rejected the stored API key. Sign in again with `armoriq login --product armorcopilot`, then retry.";
+
+// The local policy sees every parameter. The sanitizer's limits are for what is sent and logged.
+const NO_LIMITS = { maxChars: Infinity, maxDepth: Infinity, maxKeys: Infinity, maxItems: Infinity };
+
+/** Why the local policy denies this call, or null. A policy that cannot be read or evaluated denies. */
+async function localPolicyDenial(config, input, toolName) {
+  const { policy, unreadable } = await loadPolicyState(config.policyFile);
+  if (unreadable) return POLICY_UNREADABLE_NOTICE;
+  try {
+    const decision = evaluatePolicy({ policy, toolName, toolParams: sanitizeParams(input.tool_input, NO_LIMITS) });
+    return decision.allowed ? null : String(decision.reason || "ArmorCopilot policy denied");
+  } catch {
+    return POLICY_UNREADABLE_NOTICE;
+  }
 }
 
 function debugLog(config, message) {
@@ -152,8 +173,11 @@ export async function handleSessionStart(input, config) {
 
   const modeLabel = config.mode === "enforce" ? "ENFORCING" : "MONITORING";
   const intentLabel = config.intentRequired ? "required" : "optional";
+  const scope = shouldDeny(config)
+    ? ""
+    : ". Only your local policy and a rejected API key block. ArmorCopilot does not apply the mode set in ArmorIQ Tools: set ARMORCOPILOT_MODE=enforce to block";
   return addPromptContext(
-    `ArmorCopilot active (${modeLabel}, intent=${intentLabel})`,
+    `ArmorCopilot active (${modeLabel}, intent=${intentLabel})${scope}`,
     "SessionStart"
   );
 }
@@ -276,16 +300,9 @@ export async function handlePreToolUse(input, config) {
   // --- Static policy evaluation ---
   // Decided before any state is read or written: in monitor mode a later error or
   // early return lets the call run, and the user's own rules must still block.
+  const localDenial = await localPolicyDenial(config, input, toolName);
+  if (localDenial) return denyPreTool(localDenial);
   const policyState = await loadPolicyState(config.policyFile);
-
-  const policyDecision = evaluatePolicy({
-    policy: policyState.policy,
-    toolName,
-    toolParams: toolInput
-  });
-  if (!policyDecision.allowed) {
-    return denyPreTool(policyDecision.reason || "ArmorCopilot policy denied");
-  }
 
   // --- Consume pending plan from register_intent_plan MCP tool ---
   // Always consume if a pending file exists — the MCP handler only writes
@@ -368,6 +385,7 @@ export async function handlePreToolUse(input, config) {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (error?.keyRejected) return denyPreTool(KEY_REJECTED_REASON);
       debugLog(config, `auto-refresh failed: ${message}`);
     }
   }
@@ -397,8 +415,10 @@ export async function handlePreToolUse(input, config) {
       localExpiresAt = merged.expiresAt || localExpiresAt;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (config.intentRequired && shouldDeny(config)) {
-        return denyPreTool(`ArmorCopilot intent planning failed: ${message}`);
+      if (error?.keyRejected) return denyPreTool(KEY_REJECTED_REASON);
+      if (config.intentRequired) {
+        const deny = denyOrAllow(config, `ArmorCopilot intent planning failed: ${message}`);
+        if (deny) return deny;
       }
     }
   }
@@ -424,7 +444,7 @@ export async function handlePreToolUse(input, config) {
   if (Number.isFinite(localExpiresAt) && nowEpochSeconds() > localExpiresAt) {
     const deny = denyOrAllow(
       config,
-      "ArmorCopilot intent token expired — call register_intent_plan with your current plan to refresh, then retry the tool"
+      `ArmorCopilot intent token expired (${toolName}) — call register_intent_plan with your current plan to refresh, then retry the tool`
     );
     if (deny) {
       return deny;
@@ -454,7 +474,7 @@ export async function handlePreToolUse(input, config) {
 
   // --- Enforce intent requirement ---
   if (config.intentRequired && !remoteAllowed && !tokenCheckMatched && !localPlanMatched) {
-    const deny = denyOrAllow(config, "ArmorCopilot intent plan missing for this session");
+    const deny = denyOrAllow(config, `ArmorCopilot intent plan missing for this session (${toolName})`);
     if (deny) {
       return deny;
     }
@@ -472,22 +492,11 @@ export async function handlePreToolUse(input, config) {
 
 export async function handlePermissionRequest(input, config) {
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-  const toolInput = sanitizeParams(input.tool_input, config.sanitize);
   if (!toolName) {
     return null;
   }
-
-  const policyState = await loadPolicyState(config.policyFile);
-  const policyDecision = evaluatePolicy({
-    policy: policyState.policy,
-    toolName,
-    toolParams: toolInput
-  });
-  if (!policyDecision.allowed) {
-    return denyPermissionRequest(policyDecision.reason || "ArmorCopilot policy denied approval request");
-  }
-
-  return null;
+  const localDenial = await localPolicyDenial(config, input, toolName);
+  return localDenial ? denyPermissionRequest(localDenial) : null;
 }
 
 // ---------------------------------------------------------------------------

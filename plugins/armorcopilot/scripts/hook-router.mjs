@@ -11,6 +11,17 @@ import {
   handleUserPromptSubmit
 } from "./lib/engine.mjs";
 
+// The SDK logs with console.log. Copilot reads stdout as the decision, so a log
+// line there would hide a deny.
+console.log = console.error;
+
+// The SDK checks the key in the background and rejects a promise nobody awaits.
+// Without this the hook dies with no decision and Copilot runs the call. The
+// token request gets the same refusal, and the engine denies on it.
+process.on("unhandledRejection", (error) => {
+  process.stderr.write(`[armorcopilot] ${error instanceof Error ? error.message : error}\n`);
+});
+
 let currentEvent = "";
 
 async function readStdin() {
@@ -128,18 +139,13 @@ async function main() {
 main().catch((error) => {
   const message = error instanceof Error ? error.message : String(error);
   let mode = "enforce";
-  let debug = false;
   try {
-    const config = loadConfig();
-    mode = config.mode;
-    debug = config.debug;
+    mode = loadConfig().mode;
   } catch {
     // loadConfig itself threw (e.g. malformed credentials file). Stay
     // fail-closed: default to enforce rather than a silent allow.
   }
-  if (debug) {
-    process.stderr.write(`[armorcopilot] error=${message}\n`);
-  }
+  process.stderr.write(`[armorcopilot] error=${message}${mode === "monitor" ? "; monitor mode lets the call run" : ""}\n`);
   if (mode === "enforce") {
     if (currentEvent === "PermissionRequest") {
       emitJson(denyPermissionRequest(`ArmorCopilot internal error: ${message}`));

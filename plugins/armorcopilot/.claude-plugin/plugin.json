@@ -1,6 +1,6 @@
 {
   "name": "armorcopilot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ArmorIQ intent-based security enforcement for GitHub Copilot CLI: pre-tool guardrails with intent verification and audit logging. Treat as a strong shell guardrail and audit layer — hooks fire on preToolUse / postToolUse / sessionStart / userPromptSubmitted via the official Copilot CLI plugin runtime.",
   "author": {
     "name": "ArmorIQ",

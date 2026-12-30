@@ -42,6 +42,11 @@ function getSdkClient(config) {
     maxRetries: config.maxRetries,
     verifySsl: config.verifySsl
   });
+  // The SDK's errors carry no status, and the server words a refusal in several ways.
+  client.httpClient.interceptors.response.use((response) => {
+    if (response.status === 401) client.keyRejected = true;
+    return response;
+  });
   sdkClientCache.set(key, client);
   return client;
 }
@@ -299,7 +304,7 @@ export async function requestIntent(config, payload) {
       config.timeoutMs
     );
     if (!response.ok) {
-      throw new Error(response.text || `Intent request failed: ${response.status}`);
+      throw Object.assign(new Error(response.text || `Intent request failed: ${response.status}`), { keyRejected: response.status === 401 });
     }
     const data = isPlainObject(response.data) ? response.data : {};
     const tokenRaw =
@@ -339,7 +344,9 @@ export async function requestIntent(config, payload) {
     ...payload.metadata
   };
   const capture = client.capturePlan(config.llmId, payload.prompt || "", plan, metadata);
-  const token = await client.getIntentToken(capture, payload.policy, payload.validitySeconds);
+  const token = await client.getIntentToken(capture, payload.policy, payload.validitySeconds).catch((error) => {
+    throw Object.assign(error, { keyRejected: client.keyRejected === true });
+  });
   const tokenRaw = JSON.stringify(token);
   const parsedFromToken = extractPlanFromIntentToken(tokenRaw);
   return {

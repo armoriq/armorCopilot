@@ -1,6 +1,6 @@
 {
   "name": "@armoriq/armorcopilot-gh",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "ArmorIQ intent-based security enforcement for GitHub Copilot CLI: Bash command guardrails with intent verification and audit logging.",

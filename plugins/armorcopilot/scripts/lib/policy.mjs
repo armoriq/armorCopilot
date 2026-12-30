@@ -8,7 +8,8 @@ import {
   matchesScalar,
   normalizeToolName
 } from "./common.mjs";
-import { readJson, writeJson } from "./fs-store.mjs";
+import { readFile } from "node:fs/promises";
+import { writeJson } from "./fs-store.mjs";
 
 const POLICY_ACTIONS = new Set(["allow", "deny", "require_approval"]);
 const POLICY_DATA_CLASSES = new Set(["PCI", "PAYMENT", "PHI", "PII"]);
@@ -53,6 +54,20 @@ function normalizePolicy(policyLike) {
   return { rules };
 }
 
+export const POLICY_UNREADABLE_NOTICE =
+  "ArmorCopilot cannot read your local policy file, so every tool call is blocked. Fix or delete policy.json in the ArmorCopilot data directory";
+
+/** The stored policy object, the fallback when there is no file, or null when it cannot be read. */
+async function readStoredPolicy(policyFilePath, fallback) {
+  try {
+    const raw = JSON.parse(await readFile(policyFilePath, "utf8"));
+    const policy = isPlainObject(raw) ? raw.policy ?? raw : null;
+    return isPlainObject(policy) && (policy.rules === undefined || Array.isArray(policy.rules)) ? raw : null;
+  } catch (error) {
+    return error?.code === "ENOENT" ? fallback : null;
+  }
+}
+
 export async function loadPolicyState(policyFilePath) {
   const initial = {
     version: 0,
@@ -60,13 +75,17 @@ export async function loadPolicyState(policyFilePath) {
     policy: { rules: [] },
     history: []
   };
-  const raw = await readJson(policyFilePath, initial);
-  const state = isPlainObject(raw) ? raw : initial;
+  const raw = await readStoredPolicy(policyFilePath, initial);
+  const state = raw ?? initial;
+  const policy = normalizePolicy(state.policy || state);
+  // A rule that is dropped here would be a rule that silently stops blocking.
+  const dropped = policy.rules.length !== ((state.policy || state).rules ?? []).length;
   return {
+    unreadable: raw === null || dropped,
     version: Number.isFinite(state.version) ? state.version : 0,
     updatedAt: typeof state.updatedAt === "string" ? state.updatedAt : new Date().toISOString(),
     updatedBy: typeof state.updatedBy === "string" ? state.updatedBy : undefined,
-    policy: normalizePolicy(state.policy || state),
+    policy,
     history: Array.isArray(state.history) ? state.history : []
   };
 }
