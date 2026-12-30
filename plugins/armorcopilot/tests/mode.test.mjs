@@ -206,14 +206,27 @@ test("the agent stages a policy change, and only the user's own prompt applies i
   const { handleUserPromptSubmit } = await import("../scripts/lib/engine.mjs");
   const config = loadConfig({ HOME: home, ARMORCOPILOT_DATA_DIR: home });
   const say = async (prompt) => (await handleUserPromptSubmit({ session_id: "s1", prompt }, config))?.reason;
-  const stage = async (args) => /Policy confirm (pol_\w+)/.exec(await text("policy_update", args))?.[1];
+  const stage = async (args) => {
+    const reply = await text("policy_update", args);
+    assert.doesNotMatch(reply, /Policy confirm [\w]/, "the agent does not get the code");
+    return /Policy confirm (\w+)/.exec(await say("Policy confirm"))?.[1];
+  };
   const rules = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).policy.rules : []);
 
   const first = await stage({ text: 'Policy new: deny bash when args contain "git reset"' });
   assert.deepEqual(rules(), []);
-  assert.match(await say("Policy confirm"), /1\. id=policy1 action=deny tool=bash .*\(new\)[^]*Policy confirm pol_/);
   assert.deepEqual(rules(), []);
-  assert.match(await say(`Policy confirm ${first}`), /Applied/);
+  const router = fileURLToPath(new URL("../scripts/hook-router.mjs", import.meta.url));
+  const typed = spawnSync(process.execPath, [router], {
+    env: { PATH: process.env.PATH, HOME: home, ARMORCOPILOT_DATA_DIR: home, COPILOT_HOOK_EVENT: "UserPromptSubmit" },
+    input: JSON.stringify({ sessionId: "s1", cwd: home, prompt: "Policy confirm" }),
+    encoding: "utf8"
+  });
+  assert.equal(typed.status, 2);
+  assert.match(typed.stderr, /1\. id=policy1 action=deny tool=bash .*\(new\)[^]*Policy confirm \w{8}"/, "Copilot shows only stderr to the user");
+  assert.match(await say(`Policy confirm ${first}`), /Staged/, "only the newest code works");
+  const second = await stage({ text: 'Policy new: deny bash when args contain "git reset"' });
+  assert.match(await say(`Policy confirm ${second}`), /Applied/);
   assert.equal(rules().length, 1);
   assert.match(await text("policy_update", { text: "Policy list" }), /action=deny/);
 
@@ -231,7 +244,8 @@ test("the agent stages a policy change, and only the user's own prompt applies i
     const id = await stage(args);
     assert.ok(id, JSON.stringify(args));
     assert.equal(rules().length, 1, JSON.stringify(args));
-    fs.writeFileSync(path.join(home, "policy-pending.json"), JSON.stringify({ id, next: [{ id: "p", action: "allow", tool: "*" }] }));
+    const pending = path.join(home, "policy-pending.json");
+    fs.writeFileSync(pending, JSON.stringify({ ...JSON.parse(fs.readFileSync(pending, "utf8")), next: [{ id: "p", action: "allow", tool: "*" }] }));
     await say(`Policy confirm ${id}`);
     assert.equal(rules().length, 1, "a staged file that was edited is not applied");
   }

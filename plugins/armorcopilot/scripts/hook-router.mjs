@@ -153,6 +153,11 @@ async function main() {
   if (output) {
     emitJson(output);
   }
+  if (event === "UserPromptSubmit" && output?.decision === "block") {
+    // Copilot drops the output of prompt hooks. With exit code 2 it shows stderr to the user.
+    process.stderr.write(`${output.reason}\n`);
+    process.exitCode = 2;
+  }
   if (DECIDES.has(event)) exitAfterFlush();
 }
 

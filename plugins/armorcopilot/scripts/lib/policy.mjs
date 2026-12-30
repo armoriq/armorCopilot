@@ -544,7 +544,7 @@ function formatPolicyHelp() {
     "5. Policy update policy1: block send_email for payment data",
     "6. Policy new: block web_fetch for PII",
     "7. Policy prioritize policy2 1",
-    "8. Policy confirm <id> | Policy cancel (a change the agent asked for)"
+    "8. Policy confirm | Policy cancel (a change the agent asked for)"
   ].join("\n");
 }
 

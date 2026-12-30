@@ -109,7 +109,7 @@ async function run() {
     "policy_update",
     {
       title: "Policy Update",
-      description: "List ArmorCopilot policy rules, or stage a change (update/delete/reset). A staged change applies only after the user types the confirm command in the reply; show it to them.",
+      description: "List ArmorCopilot policy rules, or stage a change (update/delete/reset). A staged change applies only after the user types \"Policy confirm\" and the code it shows; tell them that.",
       inputSchema: {
         text: z.string().optional(),
         update: POLICY_UPDATE_SCHEMA.optional()

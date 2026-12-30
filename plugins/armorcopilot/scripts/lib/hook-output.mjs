@@ -25,6 +25,7 @@ export function denyPermissionRequest(reason) {
   };
 }
 
+/** Copilot drops this output for prompt hooks, so the router also shows the reason on stderr. */
 export function blockPrompt(reason) {
   return {
     decision: "block",
