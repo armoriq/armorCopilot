@@ -46,6 +46,37 @@ test("a policy file that cannot be read blocks in both modes", (t) => {
   }
 });
 
+test("a text rule sees every part of a call, and an unreadable policy can only be reset", async (t) => {
+  const { evaluatePolicy, applyPolicyCommand, loadPolicyState } = await import("../scripts/lib/policy.mjs");
+  const { handlePreToolUse } = await import("../scripts/lib/engine.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "armorcopilot-rule-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const config = loadConfig({ HOME: dir, ARMORCOPILOT_DATA_DIR: dir });
+  const file = config.policyFile;
+  const rules = [{ id: "p1", action: "deny", tool: "*", anyParam: { $contains: "secret-dir" } }];
+  fs.writeFileSync(file, JSON.stringify({ policy: { rules } }));
+  const padding = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`k${i}`, "x"]));
+  for (const tool_input of [
+    "cat secret-dir",
+    ["cat secret-dir"],
+    { ...padding, command: "cat secret-dir" },
+    { a: { b: { c: { d: { e: { f: "secret-dir" } } } } } }
+  ]) {
+    const out = await handlePreToolUse({ session_id: "s", tool_name: "bash", tool_input }, { ...config, apiKey: "" });
+    assert.equal(out?.hookSpecificOutput?.permissionDecision, "deny", JSON.stringify(tool_input).slice(0, 60));
+  }
+  assert.equal(evaluatePolicy({ policy: { rules }, toolName: "bash", toolParams: { command: "ls" } }).allowed, true);
+
+  const apply = async (command) => applyPolicyCommand({ policyFilePath: file, state: await loadPolicyState(file), command, actor: "user" });
+  fs.writeFileSync(file, JSON.stringify({ policy: { rules: [{ id: "p1", action: "allow", tool: "*", anyParam: 5 }] } }));
+  await apply({ kind: "update", update: { rules } });
+  assert.equal((await loadPolicyState(file)).unreadable, true);
+  await apply({ kind: "reset" });
+  await apply({ kind: "update", update: { rules } });
+  const state = await loadPolicyState(file);
+  assert.deepEqual([state.unreadable, state.policy.rules.length], [false, 1]);
+});
+
 test("a key ArmorIQ rejects is denied in both modes, and stdout holds only the decision", async (t) => {
   const server = http.createServer((_, res) => {
     res.writeHead(401, { "content-type": "application/json" });

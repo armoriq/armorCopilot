@@ -6,7 +6,7 @@ import { loadConfig } from "./lib/config.mjs";
 import { writeJson } from "./lib/fs-store.mjs";
 import { extractAllowedActions, requestIntent } from "./lib/intent.mjs";
 import { INTENT_PLAN_ZOD, PLAN_STEP_SCHEMA, normalizeIntentPlan } from "./lib/intent-schema.mjs";
-import { applyPolicyCommand, computePolicyHash, loadPolicyState, parsePolicyTextCommand } from "./lib/policy.mjs";
+import { applyPolicyCommand, computePolicyHash, loadPolicyState, parsePolicyTextCommand, POLICY_UNREADABLE_NOTICE } from "./lib/policy.mjs";
 import { createAuditWal } from "./lib/audit-wal.mjs";
 import { createIapService } from "./lib/iap-service.mjs";
 
@@ -106,6 +106,8 @@ async function run() {
       if (!config.policyUpdateEnabled) {
         return toTextResult("ArmorCopilot policy updates are disabled.");
       }
+      // Only the user may replace a policy nobody can read, from the prompt.
+      if (state.unreadable) return toTextResult(POLICY_UNREADABLE_NOTICE);
 
       if (typeof args.text === "string" && args.text.trim()) {
         const command = parsePolicyTextCommand(args.text, state);
@@ -155,6 +157,7 @@ async function run() {
     },
     async (args) => {
       const { state } = await loadStateAndConfig();
+      if (state.unreadable) return toTextResult(POLICY_UNREADABLE_NOTICE);
       if (typeof args.id === "string" && args.id.trim()) {
         const rule = state.policy.rules.find((entry) => entry.id === args.id.trim());
         if (!rule) {

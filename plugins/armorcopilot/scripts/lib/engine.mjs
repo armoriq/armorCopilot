@@ -126,8 +126,10 @@ const NO_LIMITS = { maxChars: Infinity, maxDepth: Infinity, maxKeys: Infinity, m
 async function localPolicyDenial(config, input, toolName) {
   const { policy, unreadable } = await loadPolicyState(config.policyFile);
   if (unreadable) return POLICY_UNREADABLE_NOTICE;
+  // Text that is not an object is still something a rule can match.
+  const params = isPlainObject(input.tool_input) ? input.tool_input : { input: input.tool_input };
   try {
-    const decision = evaluatePolicy({ policy, toolName, toolParams: sanitizeParams(input.tool_input, NO_LIMITS) });
+    const decision = evaluatePolicy({ policy, toolName, toolParams: sanitizeParams(params, NO_LIMITS) });
     return decision.allowed ? null : String(decision.reason || "ArmorCopilot policy denied");
   } catch {
     return POLICY_UNREADABLE_NOTICE;
