@@ -273,6 +273,20 @@ export async function handlePreToolUse(input, config) {
     return null;
   }
 
+  // --- Static policy evaluation ---
+  // Decided before any state is read or written: in monitor mode a later error or
+  // early return lets the call run, and the user's own rules must still block.
+  const policyState = await loadPolicyState(config.policyFile);
+
+  const policyDecision = evaluatePolicy({
+    policy: policyState.policy,
+    toolName,
+    toolParams: toolInput
+  });
+  if (!policyDecision.allowed) {
+    return denyPreTool(policyDecision.reason || "ArmorCopilot policy denied");
+  }
+
   // --- Consume pending plan from register_intent_plan MCP tool ---
   // Always consume if a pending file exists — the MCP handler only writes
   // it when Copilot has registered a NEW plan, and stale plans must be
@@ -303,18 +317,6 @@ export async function handlePreToolUse(input, config) {
     await saveRuntimeState(config.runtimeFile, runtimeState);
     if (pendingPath) await unlink(pendingPath).catch(() => {});
     debugLog(config, "consumed pending plan from register_intent_plan");
-  }
-
-  // --- Static policy evaluation ---
-  const policyState = await loadPolicyState(config.policyFile);
-
-  const policyDecision = evaluatePolicy({
-    policy: policyState.policy,
-    toolName,
-    toolParams: toolInput
-  });
-  if (!policyDecision.allowed) {
-    return denyPreTool(policyDecision.reason || "ArmorCopilot policy denied");
   }
 
   // --- Intent token verification ---
@@ -481,7 +483,7 @@ export async function handlePermissionRequest(input, config) {
     toolName,
     toolParams: toolInput
   });
-  if (!policyDecision.allowed && shouldDeny(config)) {
+  if (!policyDecision.allowed) {
     return denyPermissionRequest(policyDecision.reason || "ArmorCopilot policy denied approval request");
   }
 
