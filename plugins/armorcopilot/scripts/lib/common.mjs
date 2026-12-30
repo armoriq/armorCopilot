@@ -100,9 +100,11 @@ export function isValidRegex(pattern) {
 export function hasUsableMatchers(value) {
   if (Array.isArray(value)) return value.every(hasUsableMatchers);
   if (!isPlainObject(value)) return true;
-  if (Object.keys(value).some((key) => key.startsWith("$")) && !isMatcherSpec(value)) return false;
-  if ("$matches" in value && !isValidRegex(String(value.$matches))) return false;
-  return Object.values(value).every(hasUsableMatchers);
+  if (isMatcherSpec(value)) {
+    const plain = Object.values(value).every((operand) => typeof operand === "string" || typeof operand === "number");
+    return plain && (value.$matches === undefined || isValidRegex(value.$matches));
+  }
+  return Object.entries(value).every(([key, entry]) => !key.startsWith("$") && hasUsableMatchers(entry));
 }
 
 export function isMatcherSpec(value) {

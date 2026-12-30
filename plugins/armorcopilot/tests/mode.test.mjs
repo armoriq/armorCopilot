@@ -74,7 +74,9 @@ test("a text rule sees every part of a call, and an unreadable policy can only b
   for (const condition of [
     { anyParam: { $matches: "(" } },
     { params: { command: { $matches: "[" } } },
-    { params: { a: { command: { $contians: "x" } } } }
+    { params: { a: { command: { $contians: "x" } } } },
+    { params: { $matches: "x" } },
+    { anyParam: { $contains: { $contains: "x" } } }
   ]) {
     fs.writeFileSync(file, JSON.stringify({ policy: { rules: [{ id: "p1", action: "deny", tool: "*", ...condition }] } }));
     assert.equal((await loadPolicyState(file)).unreadable, true, JSON.stringify(condition));
@@ -84,10 +86,18 @@ test("a text rule sees every part of a call, and an unreadable policy can only b
   const state = await loadPolicyState(file);
   assert.deepEqual([state.unreadable, state.policy.rules.length], [false, 1]);
 
-  const broken = parsePolicyTextCommand('Policy new: deny bash for "foo("', state);
-  await apply(broken);
-  assert.equal((await loadPolicyState(file)).unreadable, false);
-  assert.equal(evaluatePolicy({ policy: (await loadPolicyState(file)).policy, toolName: "bash", toolParams: { command: "foo(1)" } }).allowed, false);
+  for (const [phrase, command] of [
+    ["foo(", "foo(1)"],
+    ["eval(x)", "eval(x)"],
+    ["$(whoami)", "echo $(whoami)"],
+    ["arr[0]", "echo arr[0]"],
+    ["^rm -rf", "rm -rf /tmp/x"],
+    ["curl|wget", "wget x"]
+  ]) {
+    const { update } = parsePolicyTextCommand(`Policy new: deny bash for "${phrase}"`, state);
+    const check = (text) => evaluatePolicy({ policy: update, toolName: "bash", toolParams: { command: text } }).allowed;
+    assert.deepEqual([check(command), check("ls")], [false, true], phrase);
+  }
 });
 
 test("a key ArmorIQ rejects is denied in both modes, and stdout holds only the decision", async (t) => {

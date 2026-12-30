@@ -53,7 +53,7 @@ function normalizeRule(rule) {
 function hasUsableConstraints({ dataClass, params, anyParam }) {
   return (
     (dataClass == null || (typeof dataClass === "string" && POLICY_DATA_CLASSES.has(dataClass.trim()))) &&
-    (params == null || (isPlainObject(params) && hasUsableMatchers(params))) &&
+    (params == null || (isPlainObject(params) && !isMatcherSpec(params) && hasUsableMatchers(params))) &&
     (anyParam == null || typeof anyParam === "string" || (isMatcherSpec(anyParam) && hasUsableMatchers(anyParam)))
   );
 }
@@ -366,7 +366,9 @@ function inferMatcherForPhrase(phrase) {
   }
   // Looks like a regex: leave operator-based match.
   if (/[\\^$+?(){}[\]|]/.test(trimmed) && isValidRegex(trimmed)) {
-    return { $matches: trimmed };
+    // The user may have quoted plain text such as eval(x), so the text itself always matches too.
+    const literal = trimmed.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+    return { $matches: new RegExp(trimmed, "i").test(trimmed) ? trimmed : `(?:${trimmed})|${literal}` };
   }
   return { $contains: trimmed };
 }
