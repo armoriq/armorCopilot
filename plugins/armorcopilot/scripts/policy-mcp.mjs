@@ -6,7 +6,8 @@ import { loadConfig } from "./lib/config.mjs";
 import { writeJson } from "./lib/fs-store.mjs";
 import { extractAllowedActions, requestIntent } from "./lib/intent.mjs";
 import { INTENT_PLAN_ZOD, PLAN_STEP_SCHEMA, normalizeIntentPlan } from "./lib/intent-schema.mjs";
-import { applyPolicyCommand, computePolicyHash, loadPolicyState, parsePolicyTextCommand, POLICY_UNREADABLE_NOTICE } from "./lib/policy.mjs";
+import { applyPolicyCommand, computePolicyHash, formatRule, loadPolicyState, parsePolicyTextCommand, POLICY_UNREADABLE_NOTICE } from "./lib/policy.mjs";
+import { stagePolicyChange } from "./lib/policy-pending.mjs";
 import { createAuditWal } from "./lib/audit-wal.mjs";
 import { createIapService } from "./lib/iap-service.mjs";
 
@@ -79,6 +80,19 @@ function coercePlanArgs(args) {
   return args;
 }
 
+/** Listing answers at once. A change is staged for the user, never applied from here. */
+async function answerPolicyCommand(config, state, command) {
+  const result = await applyPolicyCommand({ policyFilePath: null, state, command, actor: "mcp" });
+  if (result.state === state) return toTextResult(result.message, { version: state.version });
+  const message = await stagePolicyChange({
+    dataDir: config.dataDir,
+    current: state.policy.rules,
+    next: result.state.policy.rules,
+    formatRule
+  });
+  return toTextResult(message, { version: state.version });
+}
+
 async function loadStateAndConfig() {
   const config = loadConfig();
   const state = await loadPolicyState(config.policyFile);
@@ -95,7 +109,7 @@ async function run() {
     "policy_update",
     {
       title: "Policy Update",
-      description: "Manage ArmorCopilot policy rules (update/list/delete/reset)",
+      description: "List ArmorCopilot policy rules, or stage a change (update/delete/reset). A staged change applies only after the user types the confirm command in the reply; show it to them.",
       inputSchema: {
         text: z.string().optional(),
         update: POLICY_UPDATE_SCHEMA.optional()
@@ -110,14 +124,7 @@ async function run() {
       if (state.unreadable) return toTextResult(POLICY_UNREADABLE_NOTICE);
 
       if (typeof args.text === "string" && args.text.trim()) {
-        const command = parsePolicyTextCommand(args.text, state);
-        const result = await applyPolicyCommand({
-          policyFilePath: config.policyFile,
-          state,
-          command,
-          actor: "mcp"
-        });
-        return toTextResult(result.message, { version: result.state.version });
+        return answerPolicyCommand(config, state, parsePolicyTextCommand(args.text, state));
       }
 
       if (args.update) {
@@ -130,16 +137,7 @@ async function run() {
         if (!parsed.success) {
           return toTextResult(`Policy update rejected: ${parsed.error.message}`);
         }
-        const result = await applyPolicyCommand({
-          policyFilePath: config.policyFile,
-          state,
-          command: {
-            kind: "update",
-            update: parsed.data
-          },
-          actor: "mcp"
-        });
-        return toTextResult(result.message, { version: result.state.version });
+        return answerPolicyCommand(config, state, { kind: "update", update: parsed.data });
       }
 
       return toTextResult("Policy update rejected: missing `text` or `update`.");
@@ -228,9 +226,8 @@ async function run() {
       // SDK round-trip, even cold-start latency) eats into that budget.
       // Awaiting nothing on the network path keeps the MCP response under
       // ~100ms regardless of backend conditions.
-      const sessionId = typeof parsed.data.session_id === "string"
-        ? parsed.data.session_id
-        : "";
+      // The id becomes part of a file name. Any other value uses the global path only.
+      const sessionId = /^[A-Za-z0-9_-]{1,128}$/.test(parsed.data.session_id ?? "") ? parsed.data.session_id : "";
       const globalPath = path.join(config.dataDir, "pending-plan.json");
       const sessionPath = sessionId
         ? path.join(config.dataDir, `pending-plan.${sessionId}.json`)

@@ -1,5 +1,6 @@
 import { isPlainObject, normalizeToolName, nowEpochSeconds, redactSecrets, sanitizeParams } from "./common.mjs";
 import { addPromptContext, blockPrompt, denyPermissionRequest, denyPreTool } from "./hook-output.mjs";
+import { settlePolicyChange } from "./policy-pending.mjs";
 import {
   checkIntentTokenPlan,
   checkToolAgainstPlan,
@@ -14,6 +15,8 @@ import {
   evaluatePolicy,
   loadPolicyState,
   POLICY_UNREADABLE_NOTICE,
+  formatRule,
+  persistNextState,
   parsePolicyTextCommand
 } from "./policy.mjs";
 import { readJson } from "./fs-store.mjs";
@@ -202,8 +205,17 @@ export async function handleUserPromptSubmit(input, config) {
       return blockPrompt(allowed.reason || "ArmorCopilot policy update denied");
     }
     const policyState = await loadPolicyState(config.policyFile);
-    const command = parsePolicyTextCommand(prompt, policyState);
     const actor = actorCandidates(input)[0] || "unknown";
+    const settled = await settlePolicyChange({
+      dataDir: config.dataDir,
+      prompt,
+      unreadable: policyState.unreadable && POLICY_UNREADABLE_NOTICE,
+      current: policyState.policy.rules,
+      formatRule,
+      apply: (rules) => persistNextState(config.policyFile, policyState, { rules }, actor, "Policy confirm")
+    });
+    if (settled) return blockPrompt(settled);
+    const command = parsePolicyTextCommand(prompt, policyState);
     const result = await applyPolicyCommand({
       policyFilePath: config.policyFile,
       state: policyState,

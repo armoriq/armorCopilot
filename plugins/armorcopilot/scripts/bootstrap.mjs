@@ -2,8 +2,8 @@
 // real hook-router or MCP server. This makes the plugin work after
 // `copilot plugin install` or repo-local hook setup even when the plugin
 // directory has no node_modules.
-import { existsSync, writeFileSync, readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,23 +33,73 @@ function installedOk() {
   }
 }
 
-if (!installedOk()) {
-  process.stderr.write("[armorcopilot] installing dependencies (one-time)...\n");
-  const result = spawnSync("npm", ["install", "--omit=dev", "--silent", "--no-audit", "--no-fund"], {
-    cwd: pluginRoot,
-    stdio: ["ignore", "ignore", "inherit"]
-  });
-  if (result.status !== 0) {
-    process.stderr.write("[armorcopilot] npm install failed (exit " + result.status + ")\n");
-    process.exit(1);
+const target = process.argv[2];
+const installLock = path.join(pluginRoot, ".armorcopilot-installing");
+const LOCK_STALE_MS = 10 * 60 * 1000;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function lockAge() {
+  try {
+    return Date.now() - statSync(installLock).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/** Runs in its own process, so a hook that runs out of time does not stop it. */
+function install() {
+  if (lockAge() > LOCK_STALE_MS) rmSync(installLock, { recursive: true, force: true });
+  try {
+    mkdirSync(installLock);
+  } catch (error) {
+    return error.code === "EEXIST" ? 0 : 1; // EEXIST: another process is installing.
   }
   try {
-    const pkg = JSON.parse(
-      readFileSync(path.join(pluginRoot, "package.json"), "utf8")
-    );
-    writeFileSync(installedMarker, pkg.version || "ok", "utf8");
-  } catch {
-    // best-effort — if we can't write the marker the next run will reinstall
+    const result = spawnSync("npm", ["install", "--omit=dev", "--silent", "--no-audit", "--no-fund"], {
+      cwd: pluginRoot,
+      stdio: "ignore"
+    });
+    if (result.status !== 0) return 1;
+    writeFileSync(installedMarker, JSON.parse(readFileSync(path.join(pluginRoot, "package.json"), "utf8")).version || "ok", "utf8");
+    return 0;
+  } finally {
+    rmSync(installLock, { recursive: true, force: true });
+  }
+}
+
+async function waitForInstall(untilMs) {
+  process.stderr.write("[armorcopilot] installing dependencies (one-time)...\n");
+  let failed = false;
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "install"], { detached: true, stdio: "ignore" });
+  child.on("exit", (code) => (failed ||= code !== 0));
+  child.on("error", () => (failed = true));
+  child.unref();
+  while (!installedOk() && !failed && process.uptime() * 1000 < untilMs) await pause(100);
+  return installedOk() ? "" : failed ? "could not install its packages. Run the ArmorCopilot installer again" : "is still installing its packages. Retry the call in a moment";
+}
+
+/** The answer of a hook that has no packages to run with. A local policy cannot be checked yet, so it blocks. */
+async function answerWithoutPackages(problem) {
+  const { loadConfig } = await import("./lib/config.mjs");
+  const { denyPermissionRequest, denyPreTool } = await import("./lib/hook-output.mjs");
+  const config = loadConfig();
+  const event = process.env.COPILOT_HOOK_EVENT;
+  const reason = `ArmorCopilot ${problem}.`;
+  const deny = event === "PreToolUse" ? denyPreTool : event === "PermissionRequest" ? denyPermissionRequest : null;
+  process.stderr.write(`[armorcopilot] ${reason}\n`);
+  const blocks = deny && (config.mode === "enforce" || existsSync(config.policyFile));
+  process.stdout.write(blocks ? `${JSON.stringify(deny(reason))}\n` : "", () => process.exit(0));
+  await new Promise(() => {});
+}
+
+if (target === "install") process.exit(installedOk() ? 0 : install());
+if (!installedOk()) {
+  const { loadConfig } = await import("./lib/config.mjs");
+  const problem = await waitForInstall(target === "router" ? loadConfig().hookDeadlineMs : LOCK_STALE_MS);
+  if (problem && target === "router") await answerWithoutPackages(problem);
+  if (problem) {
+    process.stderr.write(`[armorcopilot] ArmorCopilot ${problem}\n`);
+    process.exit(1);
   }
 }
 
@@ -67,7 +117,6 @@ for (const m of ["log", "info", "warn", "error", "debug", "trace"]) {
   console[m] = _consoleRedirect;
 }
 
-const target = process.argv[2];
 if (target === "router") {
   await import("./hook-router.mjs");
 } else if (target === "mcp") {

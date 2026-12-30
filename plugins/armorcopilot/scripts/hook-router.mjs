@@ -36,6 +36,8 @@ function emitJson(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
+// After a slow first start, the local policy still gets time to be read. The sum stays under 30 s.
+const MIN_CHECK_MS = 500;
 const DECIDES = new Set(["PreToolUse", "PermissionRequest"]);
 const denyFor = (event, reason) => (event === "PermissionRequest" ? denyPermissionRequest(reason) : denyPreTool(reason));
 
@@ -48,7 +50,7 @@ function decideByDeadline(config, event) {
     if (config.mode === "enforce") emitJson(denyFor(event, reason));
     else process.stderr.write(`[armorcopilot] monitor mode: ${reason} allowing it\n`);
     exitAfterFlush();
-  }, config.hookDeadlineMs);
+  }, Math.max(MIN_CHECK_MS, config.hookDeadlineMs - process.uptime() * 1000));
 }
 
 function debugLog(config, message) {

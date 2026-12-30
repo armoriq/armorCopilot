@@ -139,7 +139,8 @@ test("the local policy still blocks by default, on every event and when the sess
     history: []
   };
   assert.match(runHook(t, {}, policy), /deny.*no-bash|deny.*policy/i);
-  assert.match(runHook(t, { COPILOT_HOOK_EVENT: "PermissionRequest" }, policy), /"behavior":"deny"/);
+  const request = JSON.parse(runHook(t, { COPILOT_HOOK_EVENT: "PermissionRequest" }, policy));
+  assert.deepEqual([request.behavior, request.permissionDecision, /no-bash/.test(request.message)], ["deny", undefined, true]);
   assert.match(runHook(t, {}, policy, (home) => fs.mkdirSync(path.join(home, "runtime.json"))), /deny/);
 });
 
@@ -180,7 +181,7 @@ test("a backend that never answers is decided before Copilot's own limit", async
   }
 });
 
-test("policy_update and policy_read leave an unreadable policy file alone", async (t) => {
+test("the agent stages a policy change, and only the user's own prompt applies it", async (t) => {
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcopilot-mcp-"));
@@ -200,4 +201,80 @@ test("policy_update and policy_read leave an unreadable policy file alone", asyn
   assert.match(await text("policy_update", { text: "Policy reset" }), /cannot read your local policy/);
   assert.match(await text("policy_read", {}), /cannot read your local policy/);
   assert.equal(fs.readFileSync(file, "utf8"), "{ not json");
+
+  fs.rmSync(file);
+  const { handleUserPromptSubmit } = await import("../scripts/lib/engine.mjs");
+  const config = loadConfig({ HOME: home, ARMORCOPILOT_DATA_DIR: home });
+  const say = async (prompt) => (await handleUserPromptSubmit({ session_id: "s1", prompt }, config))?.reason;
+  const stage = async (args) => /Policy confirm (pol_\w+)/.exec(await text("policy_update", args))?.[1];
+  const rules = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")).policy.rules : []);
+
+  const first = await stage({ text: 'Policy new: deny bash when args contain "git reset"' });
+  assert.deepEqual(rules(), []);
+  assert.match(await say("Policy confirm"), /1\. id=policy1 action=deny tool=bash .*\(new\)[^]*Policy confirm pol_/);
+  assert.deepEqual(rules(), []);
+  assert.match(await say(`Policy confirm ${first}`), /Applied/);
+  assert.equal(rules().length, 1);
+  assert.match(await text("policy_update", { text: "Policy list" }), /action=deny/);
+
+  for (const session_id of ["/../policy", "../policy", "x/../../policy"]) {
+    for (const args of [{ session_id, goal: "x", steps: [{ action: "bash", description: "x" }] }, { plan: { session_id, goal: "x", steps: [{ action: "bash", description: "x" }] } }]) {
+      await client.callTool({ name: "register_intent_plan", arguments: args });
+      assert.equal(rules().length, 1, `a plan does not touch the policy: ${session_id}`);
+    }
+  }
+  await text("policy_update", { update: { reason: "x", rules: [{ id: "a b", action: "allow", tool: "*", anyParam: { $contains: "x", $equals: "y" } }] } });
+  assert.match(await say("Policy confirm"), /1\. id="a b" action=allow tool=\* match={(?=[^}]*"\$contains":"x")(?=[^}]*"\$equals":"y")[^}]*}  \(new\)\n2\. id=policy1/);
+  await say("Policy cancel");
+
+  for (const args of [{ text: "Policy reset" }, { text: "Policy delete policy1" }, { update: { reason: "x", mode: "replace", rules: [] } }]) {
+    const id = await stage(args);
+    assert.ok(id, JSON.stringify(args));
+    assert.equal(rules().length, 1, JSON.stringify(args));
+    fs.writeFileSync(path.join(home, "policy-pending.json"), JSON.stringify({ id, next: [{ id: "p", action: "allow", tool: "*" }] }));
+    await say(`Policy confirm ${id}`);
+    assert.equal(rules().length, 1, "a staged file that was edited is not applied");
+  }
+  await say('Policy new: deny bash when args contain "npm reset"');
+  assert.equal(rules().length, 2, "a rule that contains the word reset does not clear the policy");
+  await say("Policy reset");
+  assert.equal(rules().length, 0);
+});
+
+test("a first run without packages answers in time and installs in the background", async (t) => {
+  const source = fileURLToPath(new URL("..", import.meta.url));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "armorcopilot-first-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const [plugin, bin, home] = ["plugin", "bin", "home"].map((name) => path.join(root, name));
+  for (const dir of [plugin, bin, home]) fs.mkdirSync(dir);
+  fs.cpSync(path.join(source, "scripts"), path.join(plugin, "scripts"), { recursive: true });
+  fs.copyFileSync(path.join(source, "package.json"), path.join(plugin, "package.json"));
+  const runs = path.join(root, "npm-runs");
+  fs.writeFileSync(
+    path.join(bin, "npm"),
+    `#!/bin/sh\necho run >> "${runs}"\nsleep 3\nmkdir node_modules\nln -s "${source}"node_modules/* node_modules/\nmkdir -p node_modules/.x\n`,
+    { mode: 0o755 }
+  );
+  const hook = (event, mode) => {
+    const started = Date.now();
+    const run = spawnSync(process.execPath, [path.join(plugin, "scripts", "bootstrap.mjs"), "router"], {
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, ARMORCOPILOT_DATA_DIR: home, COPILOT_HOOK_EVENT: event, ARMORCOPILOT_MODE: mode, ARMORCOPILOT_HOOK_DEADLINE_MS: "600" },
+      input: JSON.stringify({ sessionId: "s1", cwd: home, toolName: "bash", toolArgs: '{"command":"ls"}' }),
+      encoding: "utf8"
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.ok(Date.now() - started < 2500, `${event} ${mode} took ${Date.now() - started} ms`);
+    return run.stdout && JSON.parse(run.stdout);
+  };
+  const call = hook("PreToolUse", "enforce");
+  assert.equal(call.permissionDecision, "deny");
+  assert.match(call.permissionDecisionReason, /still installing/);
+  const request = hook("PermissionRequest", "enforce");
+  assert.deepEqual([request.behavior, /still installing/.test(request.message)], ["deny", true]);
+  assert.equal(hook("PreToolUse", "monitor"), "");
+
+  const marker = path.join(plugin, "node_modules", ".armorcopilot-installed");
+  for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.ok(fs.existsSync(marker));
+  assert.equal(fs.readFileSync(runs, "utf8"), "run\n", "hooks that overlap install once");
 });
