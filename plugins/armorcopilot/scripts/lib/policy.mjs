@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import {
+  hasUsableMatchers,
   isMatcherSpec,
+  isValidRegex,
   isPlainObject,
   isSubsetValue,
   matchParams,
@@ -51,8 +53,8 @@ function normalizeRule(rule) {
 function hasUsableConstraints({ dataClass, params, anyParam }) {
   return (
     (dataClass == null || (typeof dataClass === "string" && POLICY_DATA_CLASSES.has(dataClass.trim()))) &&
-    (params == null || isPlainObject(params)) &&
-    (anyParam == null || typeof anyParam === "string" || isMatcherSpec(anyParam))
+    (params == null || (isPlainObject(params) && hasUsableMatchers(params))) &&
+    (anyParam == null || typeof anyParam === "string" || (isMatcherSpec(anyParam) && hasUsableMatchers(anyParam)))
   );
 }
 
@@ -363,7 +365,7 @@ function inferMatcherForPhrase(phrase) {
     return { $pathContains: trimmed };
   }
   // Looks like a regex: leave operator-based match.
-  if (/[\\^$+?(){}[\]|]/.test(trimmed)) {
+  if (/[\\^$+?(){}[\]|]/.test(trimmed) && isValidRegex(trimmed)) {
     return { $matches: trimmed };
   }
   return { $contains: trimmed };

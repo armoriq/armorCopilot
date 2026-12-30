@@ -87,6 +87,24 @@ const OPERATOR_KEYS = new Set([
   "$pathContains"
 ]);
 
+export function isValidRegex(pattern) {
+  try {
+    new RegExp(pattern, "i");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** False when a condition holds an unknown operator or a broken pattern, which would never match. */
+export function hasUsableMatchers(value) {
+  if (Array.isArray(value)) return value.every(hasUsableMatchers);
+  if (!isPlainObject(value)) return true;
+  if (Object.keys(value).some((key) => key.startsWith("$")) && !isMatcherSpec(value)) return false;
+  if ("$matches" in value && !isValidRegex(String(value.$matches))) return false;
+  return Object.values(value).every(hasUsableMatchers);
+}
+
 export function isMatcherSpec(value) {
   if (!isPlainObject(value)) return false;
   const keys = Object.keys(value);

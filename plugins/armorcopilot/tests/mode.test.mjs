@@ -47,7 +47,7 @@ test("a policy file that cannot be read blocks in both modes", (t) => {
 });
 
 test("a text rule sees every part of a call, and an unreadable policy can only be reset", async (t) => {
-  const { evaluatePolicy, applyPolicyCommand, loadPolicyState } = await import("../scripts/lib/policy.mjs");
+  const { evaluatePolicy, applyPolicyCommand, loadPolicyState, parsePolicyTextCommand } = await import("../scripts/lib/policy.mjs");
   const { handlePreToolUse } = await import("../scripts/lib/engine.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "armorcopilot-rule-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -71,10 +71,23 @@ test("a text rule sees every part of a call, and an unreadable policy can only b
   fs.writeFileSync(file, JSON.stringify({ policy: { rules: [{ id: "p1", action: "allow", tool: "*", anyParam: 5 }] } }));
   await apply({ kind: "update", update: { rules } });
   assert.equal((await loadPolicyState(file)).unreadable, true);
+  for (const condition of [
+    { anyParam: { $matches: "(" } },
+    { params: { command: { $matches: "[" } } },
+    { params: { a: { command: { $contians: "x" } } } }
+  ]) {
+    fs.writeFileSync(file, JSON.stringify({ policy: { rules: [{ id: "p1", action: "deny", tool: "*", ...condition }] } }));
+    assert.equal((await loadPolicyState(file)).unreadable, true, JSON.stringify(condition));
+  }
   await apply({ kind: "reset" });
   await apply({ kind: "update", update: { rules } });
   const state = await loadPolicyState(file);
   assert.deepEqual([state.unreadable, state.policy.rules.length], [false, 1]);
+
+  const broken = parsePolicyTextCommand('Policy new: deny bash for "foo("', state);
+  await apply(broken);
+  assert.equal((await loadPolicyState(file)).unreadable, false);
+  assert.equal(evaluatePolicy({ policy: (await loadPolicyState(file)).policy, toolName: "bash", toolParams: { command: "foo(1)" } }).allowed, false);
 });
 
 test("a key ArmorIQ rejects is denied in both modes, and stdout holds only the decision", async (t) => {
