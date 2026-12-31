@@ -266,7 +266,8 @@ function truncateReason(text, max = 160) {
   return `${trimmed.slice(0, max)}...`;
 }
 
-export const allowsEveryTool = (rule) => rule.action === "allow" && rule.tool === "*";
+/** How much an allow rule can open: "every tool" or "". A star only counts on its own here. */
+export const reach = (rule) => (rule.action === "allow" && rule.tool === "*" ? "every tool" : "");
 
 export function formatRule(rule) {
   const plain = (text) => (/^[\w.:*-]+$/.test(text) ? text : JSON.stringify(text));

@@ -154,14 +154,16 @@ test("a backend that never answers is decided before Copilot's own limit", async
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
   assert.ok(loadConfig({}).hookDeadlineMs <= 25000 && loadConfig({ ARMORCOPILOT_HOOK_DEADLINE_MS: "90000" }).hookDeadlineMs <= 25000);
-  for (const mode of ["enforce", "monitor"]) {
+  // The time a slow start took comes off the limit.
+  const late = "data:text/javascript,await new Promise((done) => setTimeout(done, 2500))";
+  for (const [mode, args, limit] of [["enforce", [], "700"], ["monitor", [], "700"], ["enforce", ["--import", late], "3500"]]) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcopilot-slow-"));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const started = Date.now();
-    const child = spawn(process.execPath, [ROUTER], {
+    const child = spawn(process.execPath, [...args, ROUTER], {
       env: {
         PATH: process.env.PATH, HOME: home, ARMORCOPILOT_DATA_DIR: home, COPILOT_HOOK_EVENT: "PreToolUse",
-        ARMORCOPILOT_MODE: mode, ARMORCOPILOT_HOOK_DEADLINE_MS: "700", ARMORIQ_API_KEY: "ak_test_slow00000000000000000000",
+        ARMORCOPILOT_MODE: mode, ARMORCOPILOT_HOOK_DEADLINE_MS: limit, ARMORIQ_API_KEY: "ak_test_slow00000000000000000000",
         BACKEND_ENDPOINT: origin, IAP_ENDPOINT: origin, PROXY_ENDPOINT: origin
       }
     });
@@ -270,6 +272,12 @@ test("the agent stages a policy change, and only the user's own prompt applies i
   await say("Policy reset");
   fs.writeFileSync(file, JSON.stringify({ version: 1, policy: { rules: many(60) }, history: [] }));
   await text("policy_update", { text: "Policy reset" });
+  const waiting = path.join(home, "policy-pending.json");
+  await text("policy_update", { text: "Policy delete r0" });
+  assert.match(await say("Policy confirm"), /Removes 1:\n- 1\. id=r0 [^\n]*\nThe other 59 rules stay, in the same order\.\nType/);
+  fs.writeFileSync(waiting, JSON.stringify({ ...JSON.parse(fs.readFileSync(waiting, "utf8")), next: many(80) }));
+  assert.match(await say("Policy confirm"), /Dropped the staged change: it leaves 80 rules/);
+  await text("policy_update", { text: "Policy reset" });
   assert.match(await say("Policy confirm"), /Removes 60:\n[^]*- and 20 more\nNo rules are left\./);
   await say("Policy cancel");
   await say("Policy reset");
@@ -306,24 +314,32 @@ test("a first run without packages answers in time and installs in the backgroun
   const request = hook("PermissionRequest", "enforce");
   assert.deepEqual([request.behavior, /still installing/.test(request.message)], ["deny", true]);
   assert.equal(hook("PreToolUse", "monitor"), "");
+  const lock = path.join(plugin, ".armorcopilot-installing");
+  const running = (pid) => { try { return process.kill(pid, 0); } catch { return false; } };
+  const [installer, npm] = fs.readFileSync(lock, "utf8").split("\n").map(Number);
+  assert.ok(running(installer) && running(npm), "the lock names the installer and its npm");
+  process.kill(installer, "SIGKILL");
+  hook("PreToolUse", "enforce");
+  assert.equal(fs.readFileSync(runs, "utf8"), "run\n", "npm that outlives its installer is not started twice");
+  for (let i = 0; i < 100 && running(npm); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  hook("PreToolUse", "enforce");
 
   const marker = path.join(plugin, "node_modules", ".armorcopilot-installed");
   for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.ok(fs.existsSync(marker));
-  assert.equal(fs.readFileSync(runs, "utf8"), "run\n", "hooks that overlap install once");
+  assert.equal(fs.readFileSync(runs, "utf8"), "run\nrun\n", "the next hook finishes the install, once");
 
   // An install that was killed leaves its lock behind.
   const gone = spawnSync(process.execPath, ["-e", ""]).pid;
-  const lock = path.join(plugin, ".armorcopilot-installing");
   assert.ok(!fs.existsSync(lock));
   fs.rmSync(path.join(plugin, "node_modules"), { recursive: true });
   fs.writeFileSync(lock, String(process.pid));
   assert.equal(hook("PreToolUse", "enforce").permissionDecision, "deny");
-  assert.equal(fs.readFileSync(runs, "utf8"), "run\n", "a lock whose process lives is kept");
+  assert.equal(fs.readFileSync(runs, "utf8"), "run\nrun\n", "a lock whose process lives is kept");
   fs.writeFileSync(path.join(home, "policy.json"), JSON.stringify({ version: 1, policy: { rules: [] }, history: [] }));
   assert.match(hook("PreToolUse", "monitor").permissionDecisionReason, /still installing/, "a local policy blocks until it can be checked");
   fs.writeFileSync(lock, String(gone));
   hook("PreToolUse", "enforce");
   for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(fs.readFileSync(runs, "utf8"), "run\nrun\n");
+  assert.equal(fs.readFileSync(runs, "utf8"), "run\nrun\nrun\n");
 });

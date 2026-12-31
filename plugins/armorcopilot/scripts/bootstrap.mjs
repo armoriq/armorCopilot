@@ -3,7 +3,7 @@
 // `copilot plugin install` or repo-local hook setup even when the plugin
 // directory has no node_modules.
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,20 +38,38 @@ const installLock = path.join(pluginRoot, ".armorcopilot-installing");
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Whether the process that took the lock is gone, for example because it was killed. */
+/** Whether the installer and its npm are both gone, for example because they were killed. */
 function lockIsStale() {
   try {
     if (Date.now() - statSync(installLock).mtimeMs > LOCK_STALE_MS) return true;
-    const pid = Number(readFileSync(installLock, "utf8"));
-    if (pid > 0) process.kill(pid, 0);
+    const pids = readFileSync(installLock, "utf8").split("\n").map(Number).filter((pid) => pid > 0);
+    return pids.length > 0 && !pids.some(isRunning);
+  } catch {
     return false;
-  } catch (error) {
-    return error.code === "ESRCH";
   }
 }
 
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== "ESRCH";
+  }
+}
+
+/** The exit code of npm. Its process id goes into the lock, because it can outlive the installer. */
+function runNpm() {
+  return new Promise((resolve) => {
+    const npm = spawn("npm", ["install", "--omit=dev", "--silent", "--no-audit", "--no-fund"], { cwd: pluginRoot, stdio: "ignore" });
+    npm.on("error", () => resolve(1));
+    npm.on("exit", (code) => resolve(code ?? 1));
+    if (npm.pid) writeFileSync(installLock, `${process.pid}\n${npm.pid}`);
+  });
+}
+
 /** Runs in its own process, so a hook that runs out of time does not stop it. */
-function install() {
+async function install() {
   if (lockIsStale()) rmSync(installLock, { recursive: true, force: true });
   try {
     writeFileSync(installLock, String(process.pid), { flag: "wx" });
@@ -59,11 +77,7 @@ function install() {
     return error.code === "EEXIST" ? 0 : 1; // EEXIST: another process is installing.
   }
   try {
-    const result = spawnSync("npm", ["install", "--omit=dev", "--silent", "--no-audit", "--no-fund"], {
-      cwd: pluginRoot,
-      stdio: "ignore"
-    });
-    if (result.status !== 0) return 1;
+    if ((await runNpm()) !== 0) return 1;
     writeFileSync(installedMarker, JSON.parse(readFileSync(path.join(pluginRoot, "package.json"), "utf8")).version || "ok", "utf8");
     return 0;
   } finally {
@@ -96,7 +110,7 @@ async function answerWithoutPackages(problem) {
   await new Promise(() => {});
 }
 
-if (target === "install") process.exit(installedOk() ? 0 : install());
+if (target === "install") process.exit(installedOk() ? 0 : await install());
 if (!installedOk()) {
   const { loadConfig } = await import("./lib/config.mjs");
   const problem = await waitForInstall(target === "router" ? loadConfig().hookDeadlineMs : LOCK_STALE_MS);

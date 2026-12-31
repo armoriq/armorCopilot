@@ -21,8 +21,24 @@ const visible = (text) => text.replace(HIDDEN, (c) => `\\u{${c.codePointAt(0).to
 
 const cut = (text) => (text.length > MAX_RULE_CHARS ? `${text.slice(0, MAX_RULE_CHARS)}… (${text.length} characters)` : text);
 
+/** The places of the rules a change takes away, or null when it does more than that. */
+function removedPlaces(current, next) {
+  let kept = 0;
+  const removed = current.flatMap((rule, i) => {
+    if (kept < next.length && JSON.stringify(rule) === JSON.stringify(next[kept])) {
+      kept++;
+      return [];
+    }
+    return [i];
+  });
+  return kept === next.length ? removed : null;
+}
+
 /** Why a change cannot be reviewed, or "". */
-function tooLong(next, formatRule) {
+function tooLong(current, next, formatRule) {
+  // What stays is not shown again, so each removed rule has to be.
+  const removed = removedPlaces(current, next);
+  if (removed && removed.length <= MAX_RULES) return "";
   if (next.length > MAX_RULES) return `it leaves ${next.length} rules, and only ${MAX_RULES} can be reviewed at once`;
   const long = next.findIndex((rule) => visible(formatRule(rule)).length > MAX_RULE_CHARS);
   return long === -1 ? "" : `rule ${long + 1} is longer than ${MAX_RULE_CHARS} characters`;
@@ -30,25 +46,35 @@ function tooLong(next, formatRule) {
 
 /**
  * The first matching rule wins, so the whole list is shown in its order. New rules are marked, and a rule
- * that can allow every tool is named again at the end, next to the code.
+ * that can allow every tool, or uses a star, is named again at the end, next to the code.
  */
-function describe(current, next, { formatRule, allowsEveryTool }) {
+function describe(current, next, { formatRule, reach }) {
   const [before, after] = [current, next].map((rules) => rules.map((rule) => visible(formatRule(rule))));
-  const removed = before.filter((rule) => !after.includes(rule));
+  const hidden = after.length > MAX_RULES;
+  const removed = hidden
+    ? removedPlaces(current, next).map((i) => `${i + 1}. ${before[i]}`)
+    : before.filter((rule) => !after.includes(rule));
   const more = removed.length - MAX_RULES;
-  const open = next.flatMap((rule, i) => (allowsEveryTool(rule) ? [i + 1] : []));
+  const careful = ["every tool", "many tools"].flatMap((tools) => {
+    const found = next.flatMap((rule, i) => (reach(rule) === tools ? [hidden ? `${i + 1} (${cut(after[i])})` : i + 1] : []));
+    return found.length ? [`Careful: rule ${found.slice(0, MAX_RULES).join(", ")} can allow ${tools}.`] : [];
+  });
   return [
     ...(removed.length ? [`Removes ${removed.length}:`, ...removed.slice(0, MAX_RULES).map((rule) => `- ${cut(rule)}`)] : []),
     ...(more > 0 ? [`- and ${more} more`] : []),
-    ...(after.length ? ["Rules after the change, first match wins:"] : ["No rules are left."]),
-    ...after.map((rule, i) => `${i + 1}. ${rule}${before.includes(rule) ? "" : "  (new)"}`),
-    ...(open.length ? [`Careful: rule ${open.join(", ")} can allow every tool.`] : [])
+    ...(hidden
+      ? [`The other ${after.length} rules stay, in the same order.`]
+      : [
+          after.length ? "Rules after the change, first match wins:" : "No rules are left.",
+          ...after.map((rule, i) => `${i + 1}. ${rule}${before.includes(rule) ? "" : "  (new)"}`)
+        ]),
+    ...careful
   ].join("\n");
 }
 
 export async function stagePolicyChange({ dataDir, current, next, rules }) {
   if (same(current, next)) return "The policy already has these rules. Nothing to change.";
-  const problem = tooLong(next, rules.formatRule);
+  const problem = tooLong(current, next, rules.formatRule);
   if (problem) return `Not staged: ${problem}. Ask for a smaller change.`;
   await writeJson(pendingFile(dataDir), { from: digest(current), next });
   return `Staged, not applied yet:\n${describe(current, next, rules)}\nThe user types "Policy confirm" to review it and get a code, or "Policy cancel" to drop it.`;
@@ -79,7 +105,7 @@ export async function settlePolicyChange({ dataDir, prompt, unreadable, current,
     await drop();
     return "The policy changed after this was staged, so it was dropped. Ask for the change again.";
   }
-  const problem = tooLong(pending.next, rules.formatRule);
+  const problem = tooLong(current, pending.next, rules.formatRule);
   if (problem) {
     await drop();
     return `Dropped the staged change: ${problem}.`;
