@@ -2,8 +2,8 @@
 // real hook-router or MCP server. This makes the plugin work after
 // `copilot plugin install` or repo-local hook setup even when the plugin
 // directory has no node_modules.
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,26 +36,60 @@ function installedOk() {
 const target = process.argv[2];
 const installLock = path.join(pluginRoot, ".armorcopilot-installing");
 const LOCK_STALE_MS = 10 * 60 * 1000;
+const CLAIM_STALE_MS = 10 * 1000;
+// ps can be a second off between two calls.
+const SAME_START_MS = 2000;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Whether the installer and its npm are both gone, for example because they were killed. */
-function lockIsStale() {
-  try {
-    if (Date.now() - statSync(installLock).mtimeMs > LOCK_STALE_MS) return true;
-    const pids = readFileSync(installLock, "utf8").split("\n").map(Number).filter((pid) => pid > 0);
-    return pids.length > 0 && !pids.some(isRunning);
-  } catch {
-    return false;
-  }
+/** When a process started, "" when it is gone, or null when that cannot be told. */
+function startOf(pid) {
+  const { error, stdout } = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  return error ? null : stdout.trim();
 }
 
-function isRunning(pid) {
+const lockLine = (pid) => `${pid} ${startOf(pid) ?? ""}`.trim();
+
+/** Whether the process in a line of the lock still runs. Another one can have got its id since. */
+function isRunning(line) {
+  const [, pid, start] = /^(\d+) ?(.*)$/.exec(line);
+  const now = startOf(pid);
+  if (now !== null && start) return now !== "" && Math.abs(Date.parse(now) - Date.parse(start)) <= SAME_START_MS;
   try {
-    process.kill(pid, 0);
+    process.kill(Number(pid), 0);
     return true;
   } catch (error) {
     return error.code !== "ESRCH";
   }
+}
+
+/** A name for the lock that is there now, if its installer and npm are both gone or it is too old. */
+function staleLock() {
+  try {
+    const { mtimeMs } = statSync(installLock);
+    const lines = readFileSync(installLock, "utf8").split("\n").filter((line) => /^\d+/.test(line));
+    const isStale = Date.now() - mtimeMs > LOCK_STALE_MS || (lines.length > 0 && !lines.some(isRunning));
+    return isStale ? `${Math.round(mtimeMs)}-${lines.map((line) => line.split(" ")[0]).join("-")}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Takes the lock, or throws EEXIST. Only one process can claim a given old lock, and it replaces it in one step. */
+function takeLock() {
+  const old = staleLock();
+  if (!old) {
+    writeFileSync(installLock, lockLine(process.pid), { flag: "wx" });
+    return;
+  }
+  const claim = `${installLock}-${old}`;
+  if (existsSync(claim) && Date.now() - statSync(claim).mtimeMs > CLAIM_STALE_MS) rmSync(claim, { force: true });
+  writeFileSync(claim, lockLine(process.pid), { flag: "wx" });
+  // It may have been replaced between the look and the claim.
+  if (staleLock() !== old) {
+    rmSync(claim, { force: true });
+    throw Object.assign(new Error("taken"), { code: "EEXIST" });
+  }
+  renameSync(claim, installLock);
 }
 
 /** The exit code of npm. Its process id goes into the lock, because it can outlive the installer. */
@@ -64,15 +98,14 @@ function runNpm() {
     const npm = spawn("npm", ["install", "--omit=dev", "--silent", "--no-audit", "--no-fund"], { cwd: pluginRoot, stdio: "ignore" });
     npm.on("error", () => resolve(1));
     npm.on("exit", (code) => resolve(code ?? 1));
-    if (npm.pid) writeFileSync(installLock, `${process.pid}\n${npm.pid}`);
+    if (npm.pid) writeFileSync(installLock, `${lockLine(process.pid)}\n${lockLine(npm.pid)}`);
   });
 }
 
 /** Runs in its own process, so a hook that runs out of time does not stop it. */
 async function install() {
-  if (lockIsStale()) rmSync(installLock, { recursive: true, force: true });
   try {
-    writeFileSync(installLock, String(process.pid), { flag: "wx" });
+    takeLock();
   } catch (error) {
     return error.code === "EEXIST" ? 0 : 1; // EEXIST: another process is installing.
   }
@@ -81,7 +114,8 @@ async function install() {
     writeFileSync(installedMarker, JSON.parse(readFileSync(path.join(pluginRoot, "package.json"), "utf8")).version || "ok", "utf8");
     return 0;
   } finally {
-    rmSync(installLock, { recursive: true, force: true });
+    // After ten minutes another installer can have taken over.
+    if (existsSync(installLock) && parseInt(readFileSync(installLock, "utf8"), 10) === process.pid) rmSync(installLock, { force: true });
   }
 }
 
