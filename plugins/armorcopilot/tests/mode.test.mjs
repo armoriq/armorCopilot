@@ -274,7 +274,7 @@ test("the agent stages a policy change, and only the user's own prompt applies i
   await text("policy_update", { text: "Policy reset" });
   const waiting = path.join(home, "policy-pending.json");
   await text("policy_update", { text: "Policy delete r0" });
-  assert.match(await say("Policy confirm"), /Removes 1:\n- id=r0 [^\n]*\nThe other 59 rules stay, in the same order\.\nType/);
+  assert.match(await say("Policy confirm"), /Removes 1:\n- 1\. id=r0 [^\n]*\nThe other 59 rules stay, in the same order\.\nType/);
   fs.writeFileSync(waiting, JSON.stringify({ ...JSON.parse(fs.readFileSync(waiting, "utf8")), next: many(80) }));
   assert.match(await say("Policy confirm"), /Dropped the staged change: it leaves 80 rules/);
   await text("policy_update", { text: "Policy reset" });

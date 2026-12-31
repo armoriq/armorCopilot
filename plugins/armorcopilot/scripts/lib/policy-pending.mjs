@@ -21,16 +21,24 @@ const visible = (text) => text.replace(HIDDEN, (c) => `\\u{${c.codePointAt(0).to
 
 const cut = (text) => (text.length > MAX_RULE_CHARS ? `${text.slice(0, MAX_RULE_CHARS)}… (${text.length} characters)` : text);
 
-/** Whether the change only takes rules away, so that what stays is known and keeps its order. */
-function onlyRemoves(current, next) {
-  const before = current.map((rule) => JSON.stringify(rule));
-  let from = 0;
-  return next.length < current.length && next.every((rule) => (from = before.indexOf(JSON.stringify(rule), from) + 1) > 0);
+/** The places of the rules a change takes away, or null when it does more than that. */
+function removedPlaces(current, next) {
+  let kept = 0;
+  const removed = current.flatMap((rule, i) => {
+    if (kept < next.length && JSON.stringify(rule) === JSON.stringify(next[kept])) {
+      kept++;
+      return [];
+    }
+    return [i];
+  });
+  return kept === next.length ? removed : null;
 }
 
 /** Why a change cannot be reviewed, or "". */
 function tooLong(current, next, formatRule) {
-  if (onlyRemoves(current, next)) return "";
+  // What stays is not shown again, so each removed rule has to be.
+  const removed = removedPlaces(current, next);
+  if (removed && removed.length <= MAX_RULES) return "";
   if (next.length > MAX_RULES) return `it leaves ${next.length} rules, and only ${MAX_RULES} can be reviewed at once`;
   const long = next.findIndex((rule) => visible(formatRule(rule)).length > MAX_RULE_CHARS);
   return long === -1 ? "" : `rule ${long + 1} is longer than ${MAX_RULE_CHARS} characters`;
@@ -42,10 +50,11 @@ function tooLong(current, next, formatRule) {
  */
 function describe(current, next, { formatRule, reach }) {
   const [before, after] = [current, next].map((rules) => rules.map((rule) => visible(formatRule(rule))));
-  const removed = before.filter((rule) => !after.includes(rule));
-  const more = removed.length - MAX_RULES;
-  // A long list that only got shorter is not shown again.
   const hidden = after.length > MAX_RULES;
+  const removed = hidden
+    ? removedPlaces(current, next).map((i) => `${i + 1}. ${before[i]}`)
+    : before.filter((rule) => !after.includes(rule));
+  const more = removed.length - MAX_RULES;
   const careful = ["every tool", "many tools"].flatMap((tools) => {
     const found = next.flatMap((rule, i) => (reach(rule) === tools ? [hidden ? `${i + 1} (${cut(after[i])})` : i + 1] : []));
     return found.length ? [`Careful: rule ${found.slice(0, MAX_RULES).join(", ")} can allow ${tools}.`] : [];
