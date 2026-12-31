@@ -253,6 +253,26 @@ test("the agent stages a policy change, and only the user's own prompt applies i
   assert.equal(rules().length, 2, "a rule that contains the word reset does not clear the policy");
   await say("Policy reset");
   assert.equal(rules().length, 0);
+
+  await say("Policy cancel");
+  const allowAll = { id: "all", action: "allow", tool: "*" };
+  const many = (count, extra = {}) => Array.from({ length: count }, (_, i) => ({ id: `r${i}`, action: "deny", tool: `t${i}`, ...extra }));
+  assert.match(await text("policy_update", { update: { reason: "x", mode: "replace", rules: [allowAll, ...many(40)] } }), /Not staged: it leaves 41 rules/);
+  assert.match(await text("policy_update", { update: { reason: "x", mode: "replace", rules: [allowAll, { id: "x".repeat(400), action: "deny", tool: "bash" }] } }), /Not staged: rule 2 is longer/);
+  assert.match(await say("Policy confirm"), /No policy change is staged/);
+  await text("policy_update", { update: { reason: "x", mode: "replace", rules: [allowAll, ...many(39)] } });
+  assert.match(await say("Policy confirm"), /Careful: rule 1 can allow every tool\.\nType "Policy confirm \w{8}"/);
+  await text("policy_update", { update: { reason: "x", mode: "replace", rules: [{ id: "a\u3164b\u00a0c\ufe0f", action: "deny", tool: "bash" }] } });
+  const old = /Policy confirm (\w{8})/.exec(await say("Policy confirm"))[1];
+  assert.match(await say("Policy confirm"), /a\\u\{3164\}b\\u\{a0\}c\\u\{fe0f\}/);
+  await say("Policy new: deny webfetch");
+  assert.match(await say(`Policy confirm ${old}`), /The policy changed after this was staged/);
+  await say("Policy reset");
+  fs.writeFileSync(file, JSON.stringify({ version: 1, policy: { rules: many(60) }, history: [] }));
+  await text("policy_update", { text: "Policy reset" });
+  assert.match(await say("Policy confirm"), /Removes 60:\n[^]*- and 20 more\nNo rules are left\./);
+  await say("Policy cancel");
+  await say("Policy reset");
 });
 
 test("a first run without packages answers in time and installs in the background", async (t) => {
@@ -291,4 +311,19 @@ test("a first run without packages answers in time and installs in the backgroun
   for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.ok(fs.existsSync(marker));
   assert.equal(fs.readFileSync(runs, "utf8"), "run\n", "hooks that overlap install once");
+
+  // An install that was killed leaves its lock behind.
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  const lock = path.join(plugin, ".armorcopilot-installing");
+  assert.ok(!fs.existsSync(lock));
+  fs.rmSync(path.join(plugin, "node_modules"), { recursive: true });
+  fs.writeFileSync(lock, String(process.pid));
+  assert.equal(hook("PreToolUse", "enforce").permissionDecision, "deny");
+  assert.equal(fs.readFileSync(runs, "utf8"), "run\n", "a lock whose process lives is kept");
+  fs.writeFileSync(path.join(home, "policy.json"), JSON.stringify({ version: 1, policy: { rules: [] }, history: [] }));
+  assert.match(hook("PreToolUse", "monitor").permissionDecisionReason, /still installing/, "a local policy blocks until it can be checked");
+  fs.writeFileSync(lock, String(gone));
+  hook("PreToolUse", "enforce");
+  for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(fs.readFileSync(runs, "utf8"), "run\nrun\n");
 });

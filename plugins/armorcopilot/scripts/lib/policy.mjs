@@ -266,6 +266,8 @@ function truncateReason(text, max = 160) {
   return `${trimmed.slice(0, max)}...`;
 }
 
+export const allowsEveryTool = (rule) => rule.action === "allow" && rule.tool === "*";
+
 export function formatRule(rule) {
   const plain = (text) => (/^[\w.:*-]+$/.test(text) ? text : JSON.stringify(text));
   const parts = [`id=${plain(rule.id)}`, `action=${rule.action}`, `tool=${plain(rule.tool)}`];

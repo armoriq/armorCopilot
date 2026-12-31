@@ -2,7 +2,7 @@
 // real hook-router or MCP server. This makes the plugin work after
 // `copilot plugin install` or repo-local hook setup even when the plugin
 // directory has no node_modules.
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,19 +38,23 @@ const installLock = path.join(pluginRoot, ".armorcopilot-installing");
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function lockAge() {
+/** Whether the process that took the lock is gone, for example because it was killed. */
+function lockIsStale() {
   try {
-    return Date.now() - statSync(installLock).mtimeMs;
-  } catch {
-    return null;
+    if (Date.now() - statSync(installLock).mtimeMs > LOCK_STALE_MS) return true;
+    const pid = Number(readFileSync(installLock, "utf8"));
+    if (pid > 0) process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === "ESRCH";
   }
 }
 
 /** Runs in its own process, so a hook that runs out of time does not stop it. */
 function install() {
-  if (lockAge() > LOCK_STALE_MS) rmSync(installLock, { recursive: true, force: true });
+  if (lockIsStale()) rmSync(installLock, { recursive: true, force: true });
   try {
-    mkdirSync(installLock);
+    writeFileSync(installLock, String(process.pid), { flag: "wx" });
   } catch (error) {
     return error.code === "EEXIST" ? 0 : 1; // EEXIST: another process is installing.
   }
