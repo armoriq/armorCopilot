@@ -274,7 +274,14 @@ test("the agent stages a policy change, and only the user's own prompt applies i
   await text("policy_update", { text: "Policy reset" });
   const waiting = path.join(home, "policy-pending.json");
   await text("policy_update", { text: "Policy delete r0" });
+  assert.doesNotMatch(await say("Policy confirm"), /Careful/);
   assert.match(await say("Policy confirm"), /Removes 1:\n- 1\. id=r0 [^\n]*\nThe other 59 rules stay, in the same order\.\nType/);
+  const removing = (count) => text("policy_update", { update: { reason: "x", mode: "replace", rules: [allowAll, ...many(100)].slice(0, 101 - count) } });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, policy: { rules: [allowAll, ...many(100)] }, history: [] }));
+  assert.match(await removing(41), /Not staged: it leaves 60 rules/);
+  assert.match(await removing(40), /The other 61 rules stay, in the same order\.\nCareful: rule 1 \(id=all action=allow tool=\*\) can allow every tool\./);
+  fs.writeFileSync(file, JSON.stringify({ version: 1, policy: { rules: many(60) }, history: [] }));
+  await text("policy_update", { text: "Policy delete r0" });
   fs.writeFileSync(waiting, JSON.stringify({ ...JSON.parse(fs.readFileSync(waiting, "utf8")), next: many(80) }));
   assert.match(await say("Policy confirm"), /Dropped the staged change: it leaves 80 rules/);
   await text("policy_update", { text: "Policy reset" });
@@ -316,7 +323,7 @@ test("a first run without packages answers in time and installs in the backgroun
   assert.equal(hook("PreToolUse", "monitor"), "");
   const lock = path.join(plugin, ".armorcopilot-installing");
   const running = (pid) => { try { return process.kill(pid, 0); } catch { return false; } };
-  const [installer, npm] = fs.readFileSync(lock, "utf8").split("\n").map(Number);
+  const [installer, npm] = fs.readFileSync(lock, "utf8").split("\n").map((line) => parseInt(line, 10));
   assert.ok(running(installer) && running(npm), "the lock names the installer and its npm");
   process.kill(installer, "SIGKILL");
   hook("PreToolUse", "enforce");
@@ -342,4 +349,20 @@ test("a first run without packages answers in time and installs in the backgroun
   hook("PreToolUse", "enforce");
   for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(fs.readFileSync(runs, "utf8"), "run\nrun\nrun\n");
+
+  // A program that got the id of a dead installer does not keep the lock, and installers that start together install once.
+  fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\necho run >> "${runs}"\nsleep 0.3\n`);
+  // A ps that takes a different time in each process, so that their looks at the old lock overlap.
+  fs.writeFileSync(path.join(bin, "ps"), `#!/bin/sh\nsleep 0.$(($$ % 5))\nexec /bin/ps "$@"\n`, { mode: 0o755 });
+  for (const [round, line] of [`${gone}`, `${process.pid} Thu Jan  1 00:00:00 2015`, `${gone}`, `${gone}`, `${gone}`].entries()) {
+    fs.rmSync(marker, { force: true });
+    fs.rmSync(runs, { force: true });
+    fs.writeFileSync(lock, line);
+    await Promise.all(Array.from({ length: 8 }, async () => {
+      const child = spawn(process.execPath, [path.join(plugin, "scripts", "bootstrap.mjs"), "install"], { env: { PATH: `${bin}:${process.env.PATH}`, HOME: home }, stdio: "ignore" });
+      assert.deepEqual(await once(child, "close"), [0, null]);
+    }));
+    assert.equal(fs.readFileSync(runs, "utf8"), "run\n", `round ${round}`);
+    assert.deepEqual(fs.readdirSync(plugin).filter((name) => name.startsWith(".armorcopilot-installing")), []);
+  }
 });
