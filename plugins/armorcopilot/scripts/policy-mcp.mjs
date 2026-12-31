@@ -6,7 +6,7 @@ import { loadConfig } from "./lib/config.mjs";
 import { writeJson } from "./lib/fs-store.mjs";
 import { extractAllowedActions, requestIntent } from "./lib/intent.mjs";
 import { INTENT_PLAN_ZOD, PLAN_STEP_SCHEMA, normalizeIntentPlan } from "./lib/intent-schema.mjs";
-import { applyPolicyCommand, computePolicyHash, allowsEveryTool, formatRule, loadPolicyState, parsePolicyTextCommand, POLICY_UNREADABLE_NOTICE } from "./lib/policy.mjs";
+import { applyPolicyCommand, computePolicyHash, reach, formatRule, loadPolicyState, parsePolicyTextCommand, POLICY_UNREADABLE_NOTICE } from "./lib/policy.mjs";
 import { stagePolicyChange } from "./lib/policy-pending.mjs";
 import { createAuditWal } from "./lib/audit-wal.mjs";
 import { createIapService } from "./lib/iap-service.mjs";
@@ -88,7 +88,7 @@ async function answerPolicyCommand(config, state, command) {
     dataDir: config.dataDir,
     current: state.policy.rules,
     next: result.state.policy.rules,
-    rules: { formatRule, allowsEveryTool }
+    rules: { formatRule, reach }
   });
   return toTextResult(message, { version: state.version });
 }

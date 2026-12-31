@@ -15,7 +15,7 @@ import {
   evaluatePolicy,
   loadPolicyState,
   POLICY_UNREADABLE_NOTICE,
-  allowsEveryTool,
+  reach,
   formatRule,
   persistNextState,
   parsePolicyTextCommand
@@ -212,7 +212,7 @@ export async function handleUserPromptSubmit(input, config) {
       prompt,
       unreadable: policyState.unreadable && POLICY_UNREADABLE_NOTICE,
       current: policyState.policy.rules,
-      rules: { formatRule, allowsEveryTool },
+      rules: { formatRule, reach },
       apply: (rules) => persistNextState(config.policyFile, policyState, { rules }, actor, "Policy confirm")
     });
     if (settled) return blockPrompt(settled);
