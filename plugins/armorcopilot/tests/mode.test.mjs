@@ -311,6 +311,14 @@ test("an install lock that cannot be read gets old, and a running installer keep
   const reset = () => {
     for (const file of [runs, lock, path.join(plugin, "node_modules", ".armorcopilot-installed")]) fs.rmSync(file, { recursive: true, force: true });
   };
+  // The installer writes the process id of npm into the lock as its second line.
+  const bothNamed = async () => {
+    for (let i = 0; i < 500; i++) {
+      if (fs.existsSync(lock) && fs.readFileSync(lock, "utf8").split("\n").length === 2 && count() === 1) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.fail("npm did not start");
+  };
   const old = new Date(Date.now() - 11 * 60 * 1000);
 
   for (const make of [() => fs.mkdirSync(path.join(lock, "x"), { recursive: true }), () => fs.writeFileSync(lock, "1", { mode: 0o000 })]) {
@@ -324,11 +332,13 @@ test("an install lock that cannot be read gets old, and a running installer keep
     assert.ok(!fs.existsSync(lock));
   }
 
-  for (const second of [{ TZ: "America/New_York" }, { PATH: `${noPs}:${bin}:${process.env.PATH}` }]) {
+  const slowPs = path.join(root, "slow-ps");
+  fs.mkdirSync(slowPs);
+  fs.writeFileSync(path.join(slowPs, "ps"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  for (const second of [{ TZ: "America/New_York" }, { PATH: `${noPs}:${bin}:${process.env.PATH}` }, { PATH: `${slowPs}:${bin}:${process.env.PATH}` }]) {
     reset();
-    const first = install({ TZ: "Asia/Tokyo", NPM_SECONDS: "2" });
-    for (let i = 0; i < 100 && count() === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    const first = install({ TZ: "Asia/Tokyo", NPM_SECONDS: "8" });
+    await bothNamed();
     assert.equal(await install(second), 0);
     assert.equal(count(), 1, `the running installer keeps its lock: ${JSON.stringify(second)}`);
     assert.equal(await first, 0);
@@ -337,8 +347,7 @@ test("an install lock that cannot be read gets old, and a running installer keep
   for (const change of [() => fs.rmSync(lock), () => fs.writeFileSync(lock, String(process.pid))]) {
     reset();
     const first = install({ NPM_SECONDS: "1" });
-    for (let i = 0; i < 100 && count() === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await bothNamed();
     change();
     const isOurs = !fs.existsSync(lock);
     assert.equal(await first, 0, "a good install succeeds without its lock");
