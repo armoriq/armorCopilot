@@ -99,9 +99,14 @@ function takeLock() {
     rmSync(claim, { force: true });
     throw Object.assign(new Error("taken"), { code: "EEXIST" });
   }
-  // A file cannot replace a folder.
-  if (statSync(installLock).isDirectory()) rmSync(installLock, { recursive: true });
-  renameSync(claim, installLock);
+  try {
+    // A file cannot replace a folder.
+    if (statSync(installLock, { throwIfNoEntry: false })?.isDirectory()) rmSync(installLock, { recursive: true });
+    renameSync(claim, installLock);
+  } catch (error) {
+    rmSync(claim, { force: true });
+    throw error;
+  }
 }
 
 /** The exit code of npm. Its process id goes into the lock, because it can outlive the installer. */
