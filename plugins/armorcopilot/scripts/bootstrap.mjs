@@ -39,42 +39,51 @@ const LOCK_STALE_MS = 10 * 60 * 1000;
 const CLAIM_STALE_MS = 10 * 1000;
 // ps can be a second off between two calls.
 const SAME_START_MS = 2000;
+const PS_TIMEOUT_MS = 2000;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** When a process started, "" when it is gone, or null when that cannot be told. */
+/** When a process started, or NaN when ps cannot tell. */
 function startOf(pid) {
-  const { error, stdout } = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
-  return error ? null : stdout.trim();
+  const { stdout } = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: PS_TIMEOUT_MS, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+  return Date.parse(`${(stdout ?? "").trim()} UTC`);
 }
 
-const lockLine = (pid) => `${pid} ${startOf(pid) ?? ""}`.trim();
+function lockLine(pid) {
+  const start = startOf(pid);
+  return Number.isNaN(start) ? String(pid) : `${pid} ${new Date(start).toISOString()}`;
+}
 
 /** Whether the process in a line of the lock still runs. Another one can have got its id since. */
 function isRunning(line) {
   const [, pid, start] = /^(\d+) ?(.*)$/.exec(line);
-  const now = startOf(pid);
-  if (now !== null && start) return now !== "" && Math.abs(Date.parse(now) - Date.parse(start)) <= SAME_START_MS;
   try {
     process.kill(Number(pid), 0);
-    return true;
   } catch (error) {
-    return error.code !== "ESRCH";
+    if (error.code === "ESRCH") return false;
+  }
+  const apart = Math.abs(startOf(pid) - Date.parse(start));
+  return Number.isNaN(apart) || apart <= SAME_START_MS;
+}
+
+/** The lines of the lock that name a process. None when it cannot be read. */
+function lockLines() {
+  try {
+    return readFileSync(installLock, "utf8").split("\n").filter((line) => /^\d+/.test(line));
+  } catch {
+    return [];
   }
 }
 
 /** A name for the lock that is there now, if its installer and npm are both gone or it is too old. */
 function staleLock() {
-  try {
-    const { mtimeMs } = statSync(installLock);
-    const lines = readFileSync(installLock, "utf8").split("\n").filter((line) => /^\d+/.test(line));
-    const isStale = Date.now() - mtimeMs > LOCK_STALE_MS || (lines.length > 0 && !lines.some(isRunning));
-    return isStale ? `${Math.round(mtimeMs)}-${lines.map((line) => line.split(" ")[0]).join("-")}` : null;
-  } catch {
-    return null;
-  }
+  const mtimeMs = statSync(installLock, { throwIfNoEntry: false })?.mtimeMs;
+  if (mtimeMs === undefined) return null;
+  const lines = lockLines();
+  const isStale = Date.now() - mtimeMs > LOCK_STALE_MS || (lines.length > 0 && !lines.some(isRunning));
+  return isStale ? `${Math.round(mtimeMs)}-${lines.map((line) => line.split(" ")[0]).join("-")}` : null;
 }
 
-/** Takes the lock, or throws EEXIST. Only one process can claim a given old lock, and it replaces it in one step. */
+/** Takes the lock, or throws EEXIST, or ENOENT when another process took the claim away. Only one process can claim a given old lock, and it replaces it in one step. */
 function takeLock() {
   const old = staleLock();
   if (!old) {
@@ -82,13 +91,16 @@ function takeLock() {
     return;
   }
   const claim = `${installLock}-${old}`;
-  if (existsSync(claim) && Date.now() - statSync(claim).mtimeMs > CLAIM_STALE_MS) rmSync(claim, { force: true });
+  const claimedAt = statSync(claim, { throwIfNoEntry: false })?.mtimeMs;
+  if (Date.now() - claimedAt > CLAIM_STALE_MS) rmSync(claim, { force: true });
   writeFileSync(claim, lockLine(process.pid), { flag: "wx" });
   // It may have been replaced between the look and the claim.
   if (staleLock() !== old) {
     rmSync(claim, { force: true });
     throw Object.assign(new Error("taken"), { code: "EEXIST" });
   }
+  // A file cannot replace a folder.
+  if (statSync(installLock).isDirectory()) rmSync(installLock, { recursive: true });
   renameSync(claim, installLock);
 }
 
@@ -107,7 +119,7 @@ async function install() {
   try {
     takeLock();
   } catch (error) {
-    return error.code === "EEXIST" ? 0 : 1; // EEXIST: another process is installing.
+    return error.code === "EEXIST" || error.code === "ENOENT" ? 0 : 1; // Another process is installing.
   }
   try {
     if ((await runNpm()) !== 0) return 1;
@@ -115,7 +127,7 @@ async function install() {
     return 0;
   } finally {
     // After ten minutes another installer can have taken over.
-    if (existsSync(installLock) && parseInt(readFileSync(installLock, "utf8"), 10) === process.pid) rmSync(installLock, { force: true });
+    if (parseInt(lockLines()[0], 10) === process.pid) rmSync(installLock, { force: true });
   }
 }
 

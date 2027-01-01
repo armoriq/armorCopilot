@@ -290,6 +290,62 @@ test("the agent stages a policy change, and only the user's own prompt applies i
   await say("Policy reset");
 });
 
+test("an install lock that cannot be read gets old, and a running installer keeps its lock", async (t) => {
+  const source = fileURLToPath(new URL("..", import.meta.url));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "armorcopilot-lock-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const [plugin, bin, noPs] = ["plugin", "bin", "no-ps"].map((name) => path.join(root, name));
+  for (const dir of [plugin, bin, noPs]) fs.mkdirSync(dir);
+  fs.cpSync(path.join(source, "scripts"), path.join(plugin, "scripts"), { recursive: true });
+  fs.copyFileSync(path.join(source, "package.json"), path.join(plugin, "package.json"));
+  fs.mkdirSync(path.join(plugin, "node_modules"));
+  const runs = path.join(root, "npm-runs");
+  fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\necho run >> "${runs}"\nsleep "\${NPM_SECONDS:-0}"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(noPs, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const lock = path.join(plugin, ".armorcopilot-installing");
+  const install = (env = {}) => {
+    const child = spawn(process.execPath, [path.join(plugin, "scripts", "bootstrap.mjs"), "install"], { env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, ...env }, stdio: "ignore" });
+    return once(child, "close").then(([code]) => code);
+  };
+  const count = () => (fs.existsSync(runs) ? fs.readFileSync(runs, "utf8").split("run").length - 1 : 0);
+  const reset = () => {
+    for (const file of [runs, lock, path.join(plugin, "node_modules", ".armorcopilot-installed")]) fs.rmSync(file, { recursive: true, force: true });
+  };
+  const old = new Date(Date.now() - 11 * 60 * 1000);
+
+  for (const make of [() => fs.mkdirSync(path.join(lock, "x"), { recursive: true }), () => fs.writeFileSync(lock, "1", { mode: 0o000 })]) {
+    reset();
+    make();
+    assert.equal(await install(), 0);
+    assert.equal(count(), 0, "a new lock that cannot be read is kept");
+    fs.utimesSync(lock, old, old);
+    assert.equal(await install(), 0);
+    assert.equal(count(), 1, "an old one is replaced");
+    assert.ok(!fs.existsSync(lock));
+  }
+
+  for (const second of [{ TZ: "America/New_York" }, { PATH: `${noPs}:${bin}:${process.env.PATH}` }]) {
+    reset();
+    const first = install({ TZ: "Asia/Tokyo", NPM_SECONDS: "2" });
+    for (let i = 0; i < 100 && count() === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(await install(second), 0);
+    assert.equal(count(), 1, `the running installer keeps its lock: ${JSON.stringify(second)}`);
+    assert.equal(await first, 0);
+  }
+
+  for (const change of [() => fs.rmSync(lock), () => fs.writeFileSync(lock, String(process.pid))]) {
+    reset();
+    const first = install({ NPM_SECONDS: "1" });
+    for (let i = 0; i < 100 && count() === 0; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    change();
+    const isOurs = !fs.existsSync(lock);
+    assert.equal(await first, 0, "a good install succeeds without its lock");
+    assert.equal(fs.existsSync(lock), !isOurs, "the lock of another installer stays");
+  }
+});
+
 test("a first run without packages answers in time and installs in the background", async (t) => {
   const source = fileURLToPath(new URL("..", import.meta.url));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "armorcopilot-first-"));
